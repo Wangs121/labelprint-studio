@@ -672,6 +672,12 @@ export function scaleContent(doc, ow, oh, nw, nh) {
   const k = Math.min(nw / ow, nh / oh);
   if (!Number.isFinite(k) || (Math.abs(k - 1) < 1e-3 && Math.abs(nw - ow) < 0.01 && Math.abs(nh - oh) < 0.01)) return;
   const dx = (nw - ow * k) / 2, dy = (nh - oh * k) / 2;
+  const scaleText = (text) => {
+    text.html = scaleSizes(text.html, k, text.size || 12);
+    text.size = r2((text.size || 12) * k);
+    text.pad = (text.pad || [0, 0, 0, 0]).map((v) => r2(v * k));
+    if (text.letterSpacing) text.letterSpacing = r2(text.letterSpacing * k);
+  };
   for (const e of doc.elements) {
     if (e.type === 'line') {
       e.x1 = r2(e.x1 * k + dx); e.y1 = r2(e.y1 * k + dy); e.x2 = r2(e.x2 * k + dx); e.y2 = r2(e.y2 * k + dy);
@@ -680,12 +686,8 @@ export function scaleContent(doc, ow, oh, nw, nh) {
     }
     if (e.strokeW) e.strokeW = r2(e.strokeW * k);
     if (e.radius) e.radius = r2(e.radius * k);
-    if (e.type === 'text') {
-      e.html = scaleSizes(e.html, k, e.size || 12);
-      e.size = r2((e.size || 12) * k);
-      e.pad = (e.pad || [0, 0, 0, 0]).map((v) => r2(v * k));
-      if (e.letterSpacing) e.letterSpacing = r2(e.letterSpacing * k);
-    }
+    if (e.type === 'text') scaleText(e);
+    if (e.type === 'table') for (const cells of e.cells) for (const cell of cells) scaleText(cell);
     if (e.type === 'barcode' && e.textSize) e.textSize = r2(e.textSize * k);
   }
 }
@@ -1202,6 +1204,8 @@ function variableContent(e, locked = e.locked) {
 function tableProps(table) {
   const cell = getTableCell(table, S.tableCell);
   const selection = cell ? S.tableCell : { tableId: table.id, row: 0, column: 0 };
+  const stillSelected = () => byId(table.id) === table && !table.locked && S.sel.length === 1 && S.sel[0] === table.id;
+  const confirmRemoval = (label) => confirmBox(t('table.layout'), t('table.shrinkConfirm'), label, true);
   const selectCell = (key, value) => {
     S.tableCell = value === '' ? null : { ...selection, [key]: Number(value) };
     emit('selection');
@@ -1218,11 +1222,16 @@ function tableProps(table) {
       });
     }, { min: 0.5, max: 1000, suffix: 'mm' }));
   };
-  const changeTrack = (key, delta) => {
+  const changeTrack = async (key, delta, label) => {
     const isRow = key === 'rows';
     const position = isRow ? 'row' : 'column';
     const index = selection[position];
     const size = isRow ? 'h' : 'w';
+    if (delta < 0) {
+      const removed = isRow ? table.cells[index] : table.cells.map((cells) => cells[index]);
+      if (removed.some((cell) => cell.html?.trim()) && !(await confirmRemoval(label))) return;
+      if (!stillSelected() || S.tableCell !== selection) return;
+    }
     const tracks = trackSizes(table[key], table[size]);
     mutate(() => {
       if (delta > 0) {
@@ -1241,7 +1250,7 @@ function tableProps(table) {
   };
   const action = (label, key, delta) => h('button', { type: 'button', class: 'btn',
     disabled: delta > 0 ? table[key].length >= MAX_TRACKS : table[key].length <= 1,
-    onclick: () => changeTrack(key, delta) }, t(label));
+    onclick: () => changeTrack(key, delta, t(label)) }, t(label));
   const rows = tableCountInput(table.rows.length);
   const columns = tableCountInput(table.columns.length);
   const apply = async (event) => {
@@ -1251,11 +1260,8 @@ function tableProps(table) {
     if (rowCount === table.rows.length && columnCount === table.columns.length) return;
     const discardsContent = table.cells.some((cells, row) => cells.some((cell, column) =>
       (row >= rowCount || column >= columnCount) && cell.html?.trim()));
-    if (discardsContent) {
-      const confirmed = await confirmBox(t('table.layout'), t('table.shrinkConfirm'), t('table.applySize'), true);
-      if (!confirmed) return;
-    }
-    if (byId(table.id) !== table || table.locked || S.sel.length !== 1 || S.sel[0] !== table.id) return;
+    if (discardsContent && !(await confirmRemoval(t('table.applySize')))) return;
+    if (!stillSelected()) return;
     mutate(() => {
       resizeTable(table, rowCount, columnCount, () => newCell(uid(), S.lastFont));
       if (S.tableCell?.tableId === table.id) {

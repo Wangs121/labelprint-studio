@@ -4,6 +4,7 @@ import { h, api, toast, askText, confirmBox, pickFiles, fileToBase64, inFolder }
 import { thumbnail } from './render.js';
 import { ICONS } from './icons.js';
 import { t } from './i18n.js';
+import { showMenu, contextPosition } from './menu.js';
 
 let app;
 let tree = null;
@@ -147,10 +148,18 @@ function draw() {
   drawWelcome();
 }
 
+export function folderMenuItems(path) {
+  return [
+    { label: t('lib.newLabelHere'), fn: () => { S.folder = path; app.newLabel(); } },
+    { label: t('lib.newFolderHere'), fn: () => newFolder(path) },
+    { label: t('lib.importHere'), fn: () => { S.folder = path; importFiles(); } },
+  ];
+}
+
 function menu(ev, item, kind) {
   ev.preventDefault();
-  const m = h('div', { class: 'menu' });
-  const add = (label, fn, danger) => m.append(h('button', { class: 'menu-item' + (danger ? ' danger' : ''), onclick: () => { close(); fn(); } }, label));
+  const items = kind === 'folder' ? folderMenuItems(item.path) : [];
+  const add = (label, fn, danger) => items.push({ label, fn, danger });
   if (kind === 'file') {
     add(t('common.open'), () => app.openFile(item.path));
     add(t('lib.history'), () => app.historyFor(item));
@@ -161,25 +170,12 @@ function menu(ev, item, kind) {
     } else {
       add(t('lib.makeTemplate'), () => app.makeTemplate(item.path));
     }
-    add(t('common.rename'), () => rename(item, kind));
-    add(t('common.copy'), () => copy(item));
-    add(t('common.delete'), () => remove(item, kind), true);
-  } else {
-    add(t('lib.newLabelHere'), () => { S.folder = item.path; app.newLabel(); });
-    add(t('lib.newFolderHere'), () => newFolder(item.path));
-    add(t('lib.importHere'), () => { S.folder = item.path; importFiles(); });
-    add(t('common.rename'), () => rename(item, kind));
-    add(t('common.copy'), () => copy(item));
-    add(t('common.delete'), () => remove(item, kind), true);
   }
-  Object.assign(m.style, { top: ev.clientY + 'px', left: ev.clientX + 'px' });
-  document.body.append(m);
-  const r = m.getBoundingClientRect();
-  if (r.bottom > innerHeight) m.style.top = Math.max(0, innerHeight - r.height - 8) + 'px';
-  if (r.right > innerWidth) m.style.left = Math.max(0, innerWidth - r.width - 8) + 'px';
-  const close = () => { m.remove(); document.removeEventListener('mousedown', out, true); };
-  const out = (e) => { if (!m.contains(e.target)) close(); };
-  setTimeout(() => document.addEventListener('mousedown', out, true));
+  items.push('-');
+  add(t('common.rename'), () => rename(item, kind));
+  add(t('common.copy'), () => copy(item));
+  add(t('common.delete'), () => remove(item, kind), true);
+  showMenu(items, { point: contextPosition(ev, ev.currentTarget), label: item.name, context: true });
 }
 
 async function rename(item, kind) {

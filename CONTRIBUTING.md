@@ -59,4 +59,4 @@ All interface text lives in `web/i18n/<language>.json`; `en.json` is the referen
 
 1. Update `VERSION` in `app/meta.py` and add a section to `CHANGELOG.md`.
 2. Commit, then tag: `git tag v2.0.1 && git push origin v2.0.1`.
-3. The release workflow builds `LabelPrintStudio-v<version>-win64.zip` and attaches it to the GitHub release.
+3. The release workflow builds the portable ZIP and Windows setup EXE and attaches both to the GitHub release.

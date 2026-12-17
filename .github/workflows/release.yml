@@ -25,11 +25,29 @@ jobs:
         run: |
           $version = (Select-String -Path app/meta.py -Pattern 'VERSION = "([\d.]+)"').Matches[0].Groups[1].Value
           if ("v$version" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match VERSION $version in app/meta.py" }
-      - name: Build package
+      - name: Install Inno Setup
         shell: pwsh
-        run: ./build_package.ps1
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.3.exe'
+          $toolsDir = Join-Path $env:RUNNER_TEMP 'Inno Setup'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' -OutFile $installer
+          $expected = '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732'
+          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $expected) {
+            throw 'Inno Setup installer checksum mismatch.'
+          }
+          $setup = Start-Process -FilePath $installer -ArgumentList '/CURRENTUSER', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="{0}"' -f $toolsDir) -Wait -PassThru -WindowStyle Hidden
+          if ($setup.ExitCode -ne 0) { throw "Inno Setup installation failed ($($setup.ExitCode))." }
+          "ISCC_PATH=$(Join-Path $toolsDir 'ISCC.exe')" >> $env:GITHUB_ENV
+      - name: Build portable ZIP and Windows installer
+        shell: pwsh
+        run: |
+          ./build_package.ps1
+          ./build_installer.ps1 -IsccPath $env:ISCC_PATH
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/LabelPrintStudio-*-win64.zip
+          files: |
+            dist/LabelPrintStudio-${{ github.ref_name }}-win64.zip
+            dist/LabelPrintStudio-${{ github.ref_name }}-win64-setup.exe
+          fail_on_unmatched_files: true
           generate_release_notes: true

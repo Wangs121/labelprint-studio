@@ -3,6 +3,22 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.4.0] - 2026-12-17
+
+### Added
+- Editable tables with configurable row and column counts, cell formatting, and variable and data column bindings.
+- Import DLabel (.ddl) files as editable labels and see a report for objects and rules that need review.
+- A per-user Windows installer that registers .ddl as an available file association and displays embedded DLabel previews in File Explorer.
+- Application context menus for the canvas, label library, and text fields.
+
+### Changed
+- Edit text and variable rules in the properties panel, and manage Excel and CSV sources in the same window as variables.
+- Load and refresh multiple data sources, browse records in the editor and print preview, and find recently opened labels on the home screen.
+- Scale cell text with the label and confirm before deleting rows or columns containing text or variable references.
+
+### Fixed
+- Labels with legacy metadata remain visible in the library and no longer interrupt DLabel imports.
+
 ## [2.3.0] - 2026-10-28
 
 ### Added
@@ -137,6 +153,7 @@ First public release as **LabelPrint Studio**.
 - Folders, variables (counters, dates, text, lists, Excel/CSV tables).
 - Printing to TSC/TSPL printers directly, through any Windows printer driver, or over the network.
 
+[2.4.0]: https://github.com/Wangs121/labelprint-studio/releases/tag/v2.4.0
 [2.3.0]: https://github.com/a-Arani/labelprint-studio/releases/tag/v2.3.0
 [2.2.1]: https://github.com/a-Arani/labelprint-studio/releases/tag/v2.2.1
 [2.2.0]: https://github.com/a-Arani/labelprint-studio/releases/tag/v2.2.0

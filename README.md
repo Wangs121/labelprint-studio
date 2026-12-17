@@ -1,7 +1,7 @@
-<a href="https://github.com/a-Arani/labelprint-studio/releases/latest"><img src="docs/images/banner.png" alt="LabelPrint Studio - free label design and printing software for thermal label printers on Windows"></a>
+<a href="https://github.com/Wangs121/labelprint-studio/releases/latest"><img src="docs/images/banner.png" alt="LabelPrint Studio - free label design and printing software for thermal label printers on Windows"></a>
 
 <p align="center">
-  <a href="https://github.com/a-Arani/labelprint-studio/releases/latest"><img src="https://img.shields.io/badge/Download%20for%20Windows-free-1f5fbf?style=for-the-badge" alt="Download LabelPrint Studio for Windows"></a>
+  <a href="https://github.com/Wangs121/labelprint-studio/releases/latest"><img src="https://img.shields.io/badge/Download%20for%20Windows-free-1f5fbf?style=for-the-badge" alt="Download LabelPrint Studio for Windows"></a>
 </p>
 
 <p align="center">
@@ -13,8 +13,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/a-Arani/labelprint-studio/releases/latest"><img src="https://img.shields.io/github/v/release/a-Arani/labelprint-studio?label=version" alt="Latest version"></a>
-  <a href="https://github.com/a-Arani/labelprint-studio/releases"><img src="https://img.shields.io/github/downloads/a-Arani/labelprint-studio/total" alt="Downloads"></a>
+  <a href="https://github.com/Wangs121/labelprint-studio/releases/latest"><img src="https://img.shields.io/github/v/release/Wangs121/labelprint-studio?label=version" alt="Latest version"></a>
+  <a href="https://github.com/Wangs121/labelprint-studio/releases"><img src="https://img.shields.io/github/downloads/Wangs121/labelprint-studio/total" alt="Downloads"></a>
   <a href="https://github.com/a-Arani/labelprint-studio/actions/workflows/ci.yml"><img src="https://github.com/a-Arani/labelprint-studio/actions/workflows/ci.yml/badge.svg" alt="Tests"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6.svg" alt="Windows 10 and 11">
@@ -187,7 +187,7 @@ Labels are rendered at the printer's resolution (203, 300 or 600 dpi) in sharp b
 
 ### Windows installer
 
-Run the setup executable to install for your Windows account and add LabelPrint Studio to the Start menu. Build it locally with Inno Setup 6 by running `.\build_installer.ps1`.
+Download the `-win64-setup.exe` file from the [latest release](https://github.com/Wangs121/labelprint-studio/releases/latest) and run it to install for your Windows account and add LabelPrint Studio to the Start menu. To build it locally, install Inno Setup 6, the Visual Studio C++ desktop build tools, and the Windows SDK, then run `.\build_installer.ps1`.
 
 Find the installer at `dist\LabelPrintStudio-v<version>-win64-setup.exe`. The installer edition keeps labels, settings, and print history in `%LOCALAPPDATA%\LabelPrintStudio\data` across upgrades and uninstall. To move data from the portable edition, close it and copy its `data` folder to that location before the first launch.
 
@@ -195,7 +195,7 @@ Find the installer at `dist\LabelPrintStudio-v<version>-win64-setup.exe`. The in
 
 You do **not** need to install Python or anything else; everything is included.
 
-1. Open the **[latest release](https://github.com/a-Arani/labelprint-studio/releases/latest)** and download **`LabelPrintStudio-v2.3.0-win64.zip`** under *Assets*.
+1. Open the **[latest release](https://github.com/Wangs121/labelprint-studio/releases/latest)** and download the **`-win64.zip`** file under *Assets*.
 2. Right-click the downloaded file → **Extract All…** and extract it to a permanent folder, for example `C:\LabelPrintStudio`.
 3. Open the extracted folder and double-click **`Create Desktop Shortcut.bat`** (only once).
 4. Start **LabelPrint Studio** from the new desktop shortcut.

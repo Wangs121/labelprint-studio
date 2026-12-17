@@ -337,6 +337,14 @@ html[dir=rtl] .pager-arrow { transform: scaleX(-1); }
 .lang-menu .menu-item { display: flex; gap: 6px; align-items: center; }
 .lang-check { width: 14px; flex: none; }
 .menu-item.danger { color: var(--danger); }
+.app-menu { max-width: calc(100vw - 8px); max-height: calc(100vh - 8px); overflow: auto; }
+.context-menu { min-width: min(208px, calc(100vw - 8px)); z-index: 170; }
+.app-menu .menu-item { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.app-menu .menu-item:focus-visible { background: var(--accent-2); outline: 1px solid var(--accent); outline-offset: -1px; }
+.app-menu .menu-label { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: match-parent; }
+.app-menu .menu-check { width: 12px; color: var(--accent); text-align: center; }
+.app-menu kbd { color: var(--muted); font: inherit; font-size: 11px; white-space: nowrap; }
+.app-menu .menu-sep { flex-shrink: 0; }
 .menu-sep { height: 1px; background: var(--line); margin: 4px 0; }
 .menu-empty { padding: 6px 10px; color: var(--muted); }
 .toasts { position: fixed; bottom: 36px; left: 50%; transform: translateX(-50%); z-index: 200; display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; }

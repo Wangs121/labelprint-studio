@@ -348,6 +348,7 @@ export class Editor {
       if (node && node.dataset.id === S.editingId) return;
       this.endEdit();
     }
+    this.ws.focus({ preventScroll: true });
     if (hd) {
       const e = selected()[0];
       if (!e) return;
@@ -360,11 +361,7 @@ export class Editor {
         select(S.sel.includes(id) ? S.sel.filter((x) => x !== id) : [...S.sel, id]);
         return;
       }
-      const cell = ev.target.closest('[data-table-row]');
-      if (cell || S.tableCell?.tableId === id) {
-        S.tableCell = cell ? { tableId: id, row: Number(cell.dataset.tableRow), column: Number(cell.dataset.tableColumn) } : null;
-        select([id]);
-      } else if (!S.sel.includes(id)) select([id]);
+      this.selectObject(id, ev.target);
       const movable = selected().filter((e) => !e.locked);
       this.drag = { kind: 'move', start: p, orig: movable.map(clone), moved: false };
     } else {
@@ -728,8 +725,17 @@ export class Editor {
   }
 
   // ------------------------------------------------------------ commands
+  selectObject(id, target, keepGroup = false) {
+    const cell = target.closest('[data-table-row]');
+    if (keepGroup && S.sel.length > 1 && S.sel.includes(id)) return;
+    if (cell || S.tableCell?.tableId === id) {
+      S.tableCell = cell ? { tableId: id, row: Number(cell.dataset.tableRow), column: Number(cell.dataset.tableColumn) } : null;
+      select([id]);
+    } else if (!S.sel.includes(id)) select([id]);
+  }
+
   deleteSel() {
-    if (!S.sel.length) return;
+    if (!selected().some((e) => !e.locked)) return;
     snapshot();
     const ids = new Set(S.sel);
     S.doc.elements = S.doc.elements.filter((e) => !ids.has(e.id) || e.locked);
@@ -737,20 +743,21 @@ export class Editor {
     changed('delete');
   }
 
-  copy() {
-    this.clip = selected().map(clone);
+  copy(items = selected()) {
+    this.clip = items.map(clone);
     this.pasteN = 0;
   }
 
   cut() {
-    this.copy();
+    const items = selected().filter((e) => !e.locked);
+    if (!items.length) return;
+    this.copy(items);
     this.deleteSel();
   }
 
-  paste(list = this.clip) {
+  paste(list = this.clip, offset) {
     if (!list.length) return;
-    this.pasteN++;
-    const off = 3 * this.pasteN;
+    const off = offset ?? 3 * ++this.pasteN;
     snapshot();
     const ids = [];
     for (const src of list) {
@@ -766,8 +773,7 @@ export class Editor {
   }
 
   duplicate() {
-    this.copy();
-    this.paste();
+    this.paste(selected(), 3);
   }
 
   nudge(dx, dy) {

@@ -1,10 +1,10 @@
 // App start-up: top bar, tools, shortcuts, opening and saving labels, language and splash
 import { S, on, emit, select, selected, setDoc, doUndo, doRedo, canUndo, canRedo } from './state.js';
 import { h, api, toast, dialog, pickFiles, fileToDataURL, shrinkImage, uid, r2, PXMM, dims, inFolder, recordRowCount } from './util.js';
-import { t, loadLang, detectLang, applyDom, isRTL, lang } from './i18n.js';
+import { t, loadLang, detectLang, applyDom, lang } from './i18n.js';
 import { Editor } from './editor.js';
 import { initPanels, applyText, refreshFormat } from './panels.js';
-import { initLibrary, refresh as refreshLibrary, redrawLibrary, importFiles } from './library.js';
+import { initLibrary, refresh as refreshLibrary, redrawLibrary, importFiles, folderMenuItems } from './library.js';
 import { openPrint } from './print.js';
 import { thumbnail } from './render.js';
 import { ICONS } from './icons.js';
@@ -17,6 +17,7 @@ import { mediaById, mediaList, rollSummary, lastRoll, rememberRoll, fitsRoll } f
 import { openPrinterControl } from './printercontrol.js';
 import { migrateSources } from './records.js';
 import { pager } from './pager.js';
+import { showMenu, contextPosition } from './menu.js';
 
 const $ = (id) => document.getElementById(id);
 let editor;
@@ -218,24 +219,9 @@ async function switchLang(code) {
   location.reload();
 }
 
-function popupMenu(anchor, items) {
-  const m = h('div', { class: 'menu' });
-  for (const it of items) {
-    if (it === '-') { m.append(h('div', { class: 'menu-sep' })); continue; }
-    m.append(h('button', { class: 'menu-item', disabled: it.disabled, onclick: () => { close(); it.fn(); } }, it.label));
-  }
-  document.body.append(m);
-  const r = anchor.getBoundingClientRect();
-  const left = isRTL() ? r.left : r.right - m.offsetWidth;
-  Object.assign(m.style, { top: r.bottom + 4 + 'px', left: Math.min(Math.max(4, left), innerWidth - m.offsetWidth - 4) + 'px' });
-  const close = () => { m.remove(); document.removeEventListener('mousedown', out, true); };
-  const out = (e) => { if (!m.contains(e.target)) close(); };
-  setTimeout(() => document.addEventListener('mousedown', out, true));
-}
-
 function moreMenu(anchor) {
   const openData = (sub) => () => api('/api/open-data', { sub }).catch((e) => toast(e.message, 'error'));
-  popupMenu(anchor, [
+  showMenu([
     { label: t('more.versions'), fn: () => openVersions(restored), disabled: !S.doc },
     { label: t('backup.title'), fn: () => openBackup() },
     { label: t('logs.title'), fn: () => openLogs() },
@@ -245,7 +231,117 @@ function moreMenu(anchor) {
     '-',
     { label: t('lang.title') + '…', fn: () => langMenu(anchor, switchLang) },
     { label: t('more.about'), fn: () => openAbout(switchLang) },
-  ]);
+  ], { anchor, label: t('tb.more'), focusFrom: anchor });
+}
+
+function menuItem(key, fn, options = {}) {
+  return { label: t(key), fn, ...options };
+}
+
+function textMenuItems(field) {
+  const rich = field.isContentEditable;
+  const writable = !field.readOnly;
+  const selection = window.getSelection();
+  const range = rich && selection.rangeCount && field.contains(selection.getRangeAt(0).commonAncestorContainer)
+    ? selection.getRangeAt(0).cloneRange() : null;
+  const start = rich ? null : field.selectionStart;
+  const end = rich ? null : field.selectionEnd;
+  const hasSelection = rich ? !!range && !range.collapsed : start !== end;
+  const restore = () => {
+    field.focus({ preventScroll: true });
+    if (range && field.contains(range.commonAncestorContainer)) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } else if (!rich && start !== null) field.setSelectionRange(start, end);
+  };
+  const command = (name) => () => { restore(); document.execCommand(name); };
+  const paste = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text || !field.isConnected || document.activeElement !== field || field.readOnly) return;
+      restore();
+      document.execCommand('insertText', false, text);
+    } catch { toast(t('menu.pasteShortcut'), 'warn'); }
+  };
+  return [
+    menuItem('menu.cut', command('cut'), { shortcut: 'Ctrl+X', disabled: !writable || !hasSelection }),
+    menuItem('common.copy', command('copy'), { shortcut: 'Ctrl+C', disabled: !hasSelection }),
+    menuItem('menu.paste', paste, { shortcut: 'Ctrl+V', disabled: !writable }),
+    '-',
+    menuItem('menu.selectAll', command('selectAll'), { shortcut: 'Ctrl+A' }),
+  ];
+}
+
+function canvasMenuItems(target, useSelection) {
+  const object = target.closest('.paper-holder .label-root > [data-id]');
+  if (S.editingId) editor.endEdit();
+  if (object) editor.selectObject(object.dataset.id, target, true);
+  const items = [];
+  if (object || useSelection && S.sel.length) {
+    items.push(
+      menuItem('menu.cut', () => { if (!document.execCommand('cut')) editor.cut(); },
+        { shortcut: 'Ctrl+X', disabled: !selected().some((e) => !e.locked) }),
+      menuItem('common.copy', () => { if (!document.execCommand('copy')) editor.copy(); }, { shortcut: 'Ctrl+C' }),
+      menuItem('arrange.duplicate', () => editor.duplicate(), { shortcut: 'Ctrl+D' }),
+      menuItem('common.delete', () => editor.deleteSel(), { shortcut: 'Delete', danger: true, disabled: !selected().some((e) => !e.locked) }),
+      '-',
+      menuItem('arrange.front', () => editor.order('front')),
+      menuItem('arrange.back', () => editor.order('back')),
+      '-',
+    );
+  }
+  items.push(
+    menuItem('menu.pasteObjects', () => editor.paste(), { disabled: !editor.clip.length }),
+    menuItem('menu.selectAll', () => editor.selectAll(), { shortcut: 'Ctrl+A', disabled: !S.doc.elements.length }),
+    '-',
+    menuItem('tb.undo', doUndo, { disabled: !canUndo() }),
+    menuItem('tb.redo', doRedo, { disabled: !canRedo() }),
+    '-',
+    menuItem('tb.fit', () => editor.fit()),
+    menuItem('tb.grid', () => $('btn-grid').click(), { checked: S.grid.show }),
+    menuItem('tb.preview', () => $('btn-preview').click(), { checked: S.preview }),
+  );
+  return items;
+}
+
+function onContextMenu(event) {
+  if (event.defaultPrevented) return;
+  event.preventDefault();
+  const target = event.target;
+  if (!(target instanceof Element) || target.closest('.menu, #splash')) return;
+  const input = target.closest('textarea, input');
+  const editable = target.closest('[contenteditable="true"], [contenteditable="plaintext-only"]');
+  const field = editable || (input instanceof HTMLTextAreaElement ||
+    input instanceof HTMLInputElement && /^(text|search|url|tel|email|password|number)$/.test(input.type) ? input : null);
+  const fromKeyboard = event.button !== 2 && event.detail === 0;
+  const inCanvas = S.doc && target.closest('#workspace');
+  const anchor = field || (inCanvas ? $('workspace') : target);
+  const point = contextPosition(event, anchor);
+  let items;
+  let label = t('menu.application');
+  if (field && !field.disabled) {
+    items = textMenuItems(field);
+    label = t('menu.text');
+  } else if (target.closest('.dlg-back')) {
+    return;
+  } else if (inCanvas) {
+    $('workspace').focus({ preventScroll: true });
+    items = canvasMenuItems(target, fromKeyboard || !!target.closest('.hd'));
+    label = t('menu.canvas');
+  } else if (target.closest('#library') && !input) {
+    items = folderMenuItems(target.closest('#lib-root') ? '' : S.folder);
+    label = t('lib.title');
+  } else {
+    items = [
+      menuItem('welcome.new', newLabel, { shortcut: 'Ctrl+N' }),
+      menuItem('tb.import', () => importFiles(), { shortcut: 'Ctrl+O' }),
+      menuItem('common.save', () => save(false), { shortcut: 'Ctrl+S', disabled: !S.doc }),
+      '-',
+      menuItem('print.print', openPrint, { shortcut: 'Ctrl+P', disabled: !S.doc }),
+      menuItem('tb.history', () => openHistory()),
+    ];
+  }
+  showMenu(items, { point, label, focusFrom: field || document.activeElement, context: true });
 }
 
 // ---------------------------------------------------------------- images and paste
@@ -413,12 +509,12 @@ function onKey(e) {
 function onCopy(e, cut) {
   const tg = e.target;
   if (S.editingId || tg.isContentEditable || ['INPUT', 'TEXTAREA'].includes(tg.tagName)) return;
-  const els = selected();
+  const els = selected().filter((item) => !cut || !item.locked);
   if (!els.length) return;
   e.preventDefault();
   e.clipboardData.setData('application/x-label-studio', JSON.stringify(els));
   e.clipboardData.setData('text/plain', els.map((x) => x.value || (x.html ? x.html.replace(/<[^>]+>/g, ' ') : '')).join('\n').trim());
-  editor.copy();
+  editor.copy(els);
   if (cut) editor.deleteSel();
 }
 
@@ -521,6 +617,7 @@ async function boot() {
   on('tool', setTool);
   on('cursor', (p) => { $('status-pos').textContent = `${r2(p.x)} , ${r2(p.y)} mm`; });
   document.addEventListener('keydown', onKey);
+  document.addEventListener('contextmenu', onContextMenu);
   document.addEventListener('copy', (e) => onCopy(e, false));
   document.addEventListener('cut', (e) => onCopy(e, true));
   document.addEventListener('paste', onPaste);

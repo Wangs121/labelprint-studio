@@ -130,6 +130,7 @@ export function dialog({ title, body, buttons, wide = false, onOpen }) {
       h('div', { class: 'dlg-body' }, body), footer);
     const back = h('div', { class: 'dlg-back' }, box);
     const onKey = (e) => {
+      if (e.target.closest?.('.context-menu')) return;
       if ([...document.querySelectorAll('.dlg-back')].at(-1) !== back) return;
       if (e.key === 'Escape') { e.stopPropagation(); close(null); }
       if (e.key === 'Enter' && e.target.tagName !== 'TEXTAREA' && !e.target.closest('.no-enter')) {
@@ -144,7 +145,10 @@ export function dialog({ title, body, buttons, wide = false, onOpen }) {
     document.addEventListener('keydown', onKey, true);
     document.body.append(back);
     const first = box.querySelector('input,select,textarea');
-    if (first) setTimeout(() => { first.focus(); if (first.select) first.select(); }, 30);
+    if (first) {
+      first.focus({ preventScroll: true });
+      first.select?.();
+    }
     if (onOpen) onOpen(box, close);
   });
 }
