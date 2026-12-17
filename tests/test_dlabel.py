@@ -40,6 +40,37 @@ def test_import_editable_dlabel_objects_and_report():
     assert table["cells"][0][1]["html"] == "&lt;A &amp; B&gt;"
 
 
+def test_import_numeric_serial_as_an_editable_counter(tmp_path):
+    root = Element("DLabel", version="3.2.8", source="pc")
+    objects = SubElement(SubElement(root, "paper", w="30", h="10"), "labelobjects")
+    text = SubElement(objects, "drawobj", itemtype="5", datasource="2", w="27", h="5", alignment="4", stretch="87")
+    segments = SubElement(text, "textlist")
+    SubElement(segments, "text", value="{SN} ")
+    serial = SubElement(segments, "text", datasource="2", serialtype="0", value="001234567890123",
+                        sourcetext="001234567890123", interval="1", repeat="1", addorsub="0",
+                        characterlength="15", lengthflag="0", memory="0")
+    data = tostring(root)
+    label, preview = dlabel.read("serial.ddl", data)
+    counter, = label["variables"]
+    assert (counter["type"], counter["start"], counter["step"], counter["pad"]) == ("counter", 1234567890123, 1, 15)
+    assert label["elements"][0]["html"] == "&#123;SN&#125; {" + counter["name"] + "}"
+    assert all(w["code"] != "dynamicText" for w in label["meta"]["warnings"])
+
+    lib = Library(tmp_path)
+    legacy = lib.save("serial", {"elements": [], "meta": {"dlabel": {
+        "filename": "serial.ddl", "version": "3.2.8", "digest": hashlib.sha256(data).hexdigest()}}})[0]
+    converted = lib.open_dlabel("", label, preview)
+    assert converted != legacy
+    assert lib.read(legacy)["elements"] == []
+    assert lib.open_dlabel("", label, preview) == converted
+
+    serial.set("repeat", "2")
+    fallback, _ = dlabel.read("serial.ddl", tostring(root))
+    assert not fallback["variables"]
+    assert fallback["elements"][0]["html"].endswith("001234567890123")
+    assert any(w["code"] == "dynamicText" for w in fallback["meta"]["warnings"])
+
+
 def test_import_reuses_edited_label_and_separates_changed_source(tmp_path):
     lib = Library(tmp_path)
     label, _ = dlabel.read("grid.ddl", sample(grid=True))

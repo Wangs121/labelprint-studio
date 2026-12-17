@@ -58,19 +58,51 @@ def text_html(value):
     return html.escape(value).replace("{", "&#123;").replace("}", "&#125;")
 
 
-def extract_text(segments, value_keys, warn):
+def numeric_counter(segment, value):
+    """Convert the ascending numeric serial rule emitted by DLabel PC."""
+    settings = {"serialtype": "0", "repeat": "1", "addorsub": "0", "memory": "0",
+                "lengthflag": "0", "fillflag": "0", "minvalueflag": "0", "maxvalueflag": "0",
+                "dateortimeresetflag": "0", "minormaxvalueresetflag": "0", "datasourcechangeflag": "0",
+                "keyinput": "0"}
+    if any(str(segment.get(key, default)) != default for key, default in settings.items()):
+        return None
+    interval = str(segment.get("interval", "1"))
+    if not re.fullmatch(r"[0-9]{1,16}", value) or not re.fullmatch(r"[0-9]{1,16}", interval):
+        return None
+    start, step = int(value), int(interval)
+    if step < 1 or start + step > 2**53 - 1:
+        return None
+    return {"type": "counter", "start": start, "step": step, "pad": len(value) if value.startswith("0") else 0}
+
+
+def extract_text(segments, value_keys, variables, warn, source="0"):
     text = []
+    has_dynamic_segment = False
     for segment in segments:
         if not isinstance(segment, dict):
             raise ValueError("text segment")
-        if str(segment.get("datasource", "0")) not in ("0", "", "None"):
-            warn("dynamicText")
         value = next((segment[key] for key in value_keys if isinstance(segment.get(key), str)), "")
-        text.append(value)
-    return "".join(text)
+        kind = str(segment.get("datasource", "0"))
+        if kind not in ("0", "", "None"):
+            has_dynamic_segment = True
+            counter = numeric_counter(segment, value) if kind == "2" else None
+            if counter is not None:
+                name = "SN" + (str(len(variables) + 1) if variables else "")
+                variables.append({**counter, "id": uid(), "name": name})
+                text.append((name, True))
+                continue
+            warn("dynamicText")
+        text.append((value, False))
+    if source not in ("0", "", "None") and not has_dynamic_segment:
+        warn("dynamicText")
+    return text
 
 
-def table(obj, warn):
+def segment_html(segments):
+    return "".join("{" + value + "}" if variable else text_html(value) for value, variable in segments)
+
+
+def table(obj, variables, warn):
     rows = int(number(obj.get("row"), 0, 1, MAX_TRACKS))
     cols = int(number(obj.get("column"), 0, 1, MAX_TRACKS))
     raw = json.loads(obj.attrib["formDataJson"])
@@ -88,8 +120,9 @@ def table(obj, warn):
                 warn("mergedCells")
             widths[c] = widths[c] or number(attrs.get("itemscalewidth"), 0, 0.0001)
             heights[r] = heights[r] or number(attrs.get("itemscaleheight"), 0, 0.0001)
-            value = extract_text(attrs.get("textlist") or [], ("text", "value", "sourcetext"), warn)
-            row.append({**text_style(attrs, cell=True), "id": uid(), "html": text_html(value)})
+            segments = extract_text(attrs.get("textlist") or [], ("text", "value", "sourcetext"), variables, warn,
+                                    str(attrs.get("datasource", "0")))
+            row.append({**text_style(attrs, cell=True), "id": uid(), "html": segment_html(segments)})
         cells.append(row)
     return {"type": "table", "columns": [x or obj_width(obj) / cols for x in widths],
             "rows": [x or obj_height(obj) / rows for x in heights], "cells": cells,
@@ -135,7 +168,7 @@ def read(filename: str, data: bytes) -> tuple[dict, bytes | None]:
     objects = list(enumerate(paper.findall("labelobjects/*"), start=1))
     if len(objects) > 5000:
         raise AppError("ddl.invalid", "This is not a supported DLabel file.")
-    elements, warnings, fonts, seen = [], [], set(), set()
+    elements, variables, warnings, fonts, seen = [], [], [], set(), set()
 
     def warn(code, index=None, kind=None):
         key = (code, index, kind)
@@ -165,6 +198,7 @@ def read(filename: str, data: bytes) -> tuple[dict, bytes | None]:
         if not w or not h:
             object_warn("objectData")
             continue
+        variable_count = len(variables)
         try:
             if kind == "2":
                 element = {"type": "shape", "shape": "rect", "fill": None, "stroke": "#000000",
@@ -174,10 +208,10 @@ def read(filename: str, data: bytes) -> tuple[dict, bytes | None]:
                     object_warn("objectStyle")
             elif kind == "5":
                 element = text_style(obj.attrib)
-                if str(obj.get("datasource", "0")) not in ("", "0"):
-                    object_warn("dynamicText")
-                value = extract_text([node.attrib for node in obj.findall("textlist/text")],
-                                     ("value", "text", "sourcetext"), object_warn)
+                segments = extract_text([node.attrib for node in obj.findall("textlist/text")],
+                                        ("value", "text", "sourcetext"), variables, object_warn,
+                                        obj.get("datasource", "0"))
+                value = segment_html(segments)
                 # DLabel preserves fullwidth separators as visual spacing. Collapse them only
                 # when a centered label's part-separated text intentionally fills multiple rows.
                 if element["align"] == "center" and element["size"] >= 24 and re.search(r"\u3000{2,}", value):
@@ -185,12 +219,13 @@ def read(filename: str, data: bytes) -> tuple[dict, bytes | None]:
                     if h >= len(parts) * element["size"] * 25.4 / 72:
                         value = "\n".join(parts)
                         element["lineHeight"] = h / len(parts) / (element["size"] * 25.4 / 72)
-                element["html"] = text_html(value)
+                element["html"] = value
                 fonts.add(element["font"])
             else:
-                element = table(obj, object_warn)
+                element = table(obj, variables, object_warn)
                 fonts.update(cell["font"] for row in element["cells"] for cell in row)
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            del variables[variable_count:]
             object_warn("objectData")
             continue
         if flag(obj.get("hormirror")) or number(obj.get("itemmirror")) or number(obj.get("arrange")):
@@ -200,9 +235,10 @@ def read(filename: str, data: bytes) -> tuple[dict, bytes | None]:
 
     filename = PureWindowsPath(filename).name
     rotation = number(paper.get("rotate"))
-    return {"version": 1, "name": PureWindowsPath(filename).stem, "elements": elements, "variables": [],
+    return {"version": 1, "name": PureWindowsPath(filename).stem, "elements": elements, "variables": variables,
             "page": {"w": width, "h": height, "bg": color(paper.get("bgcolor")),
                      "printRotate": int(rotation) if rotation in (90, 180, 270) else "auto"},
             "meta": {"source": "dlabel", "fonts": sorted(fonts), "warnings": warnings,
                      "dlabel": {"filename": filename, "version": root.get("version", ""),
-                                "digest": hashlib.sha256(data).hexdigest()}}}, _preview(root)
+                                "digest": hashlib.sha256(data).hexdigest(),
+                                **({"counterImport": 1} if variables else {})}}}, _preview(root)

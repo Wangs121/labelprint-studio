@@ -3,6 +3,11 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.4.1] - 2026-12-17
+
+### Fixed
+- Import supported ascending DLabel serial numbers as editable counters, preserving their starting value, increment, and leading zeros in data and print previews.
+
 ## [2.4.0] - 2026-12-17
 
 ### Added
@@ -153,6 +158,7 @@ First public release as **LabelPrint Studio**.
 - Folders, variables (counters, dates, text, lists, Excel/CSV tables).
 - Printing to TSC/TSPL printers directly, through any Windows printer driver, or over the network.
 
+[2.4.1]: https://github.com/Wangs121/labelprint-studio/releases/tag/v2.4.1
 [2.4.0]: https://github.com/Wangs121/labelprint-studio/releases/tag/v2.4.0
 [2.3.0]: https://github.com/a-Arani/labelprint-studio/releases/tag/v2.3.0
 [2.2.1]: https://github.com/a-Arani/labelprint-studio/releases/tag/v2.2.1

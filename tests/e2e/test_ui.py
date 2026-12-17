@@ -100,7 +100,6 @@ def test_data_sources_refresh_and_preview(page, app_url):
     page.goto(app_url)
     # Use the file-input fallback so Playwright can select files without a native picker.
     page.evaluate("() => { window.showOpenFilePicker = undefined; }")
-    page.route('**/api/printer/caps', lambda route: route.fulfill(json={'dpiX': 203, 'dpiY': 203}))
     page.wait_for_selector("#splash", state="detached", timeout=10000)
     page.click("#btn-new")
     dlg = page.locator(".dlg").last
@@ -196,7 +195,6 @@ def test_data_sources_refresh_and_preview(page, app_url):
         dlg.get_by_role("button", name="Test print this page").click()
     assert previous.value.post_data_json["pages"][0]["bits"] != last_page["bits"]
     dlg.locator(".dlg-foot").get_by_role("button", name="Close").click()
-    page.unroute('**/api/printer/caps')
 
 
 @pytest.fixture(scope="module")
@@ -223,6 +221,8 @@ def page(app_url):
             except Exception as e:  # no browser installed
                 pytest.skip(f"no browser for Playwright: {e}")
         context = browser.new_context(viewport={"width": 1400, "height": 860})
+        # Bitmap assertions use 203 dpi regardless of the host's installed drivers.
+        context.route('**/api/printer/caps', lambda route: route.fulfill(json={'dpiX': 203, 'dpiY': 203}))
         pg = context.new_page()
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
@@ -908,6 +908,42 @@ def test_create_and_resize_table_by_counts(page, app_url):
     page.locator('#doc-title', has_text='Table dimensions').wait_for()
     sync_api.expect(cells).to_have_count(30)
     sync_api.expect(cells.first).to_have_text('Keep me')
+
+
+def test_dlabel_serial_appears_in_data_and_print_preview(page, app_url, tmp_path):
+    root = Element('DLabel', version='3.2.8', source='pc')
+    paper = SubElement(root, 'paper', w='40', h='10')
+    objects = SubElement(paper, 'labelobjects')
+    text = SubElement(objects, 'drawobj', itemtype='5', l='1', t='1', w='38', h='8', datasource='2')
+    segments = SubElement(text, 'textlist')
+    SubElement(segments, 'text', datasource='2', serialtype='0', interval='1', repeat='1', value='001234567890123')
+    file = tmp_path / 'Serial preview.ddl'
+    file.write_bytes(tostring(root, encoding='utf-8'))
+    page.goto(app_url)
+    page.wait_for_selector('#splash', state='detached')
+    page.evaluate('() => { window.showOpenFilePicker = undefined; }')
+    with page.expect_file_chooser() as chooser:
+        page.click('#btn-import')
+    chooser.value.set_files(file)
+    page.locator('#doc-title', has_text=file.stem).wait_for()
+
+    text = page.locator('.paper-holder .tx')
+    sync_api.expect(text).to_have_text('{SN}')
+    page.click('#btn-preview')
+    sync_api.expect(text).to_have_text('001234567890123')
+
+    page.click('#btn-print')
+    dialog = page.locator('.dlg').last
+    sync_api.expect(dialog.get_by_label(re.compile('SN.*from'))).to_have_value('1234567890123')
+    canvas = dialog.locator('.print-preview canvas')
+    canvas.wait_for()
+    previous = canvas.evaluate('canvas => canvas.toDataURL()')
+    dialog.get_by_label('to', exact=True).fill('1234567890124')
+    dialog.get_by_label('to', exact=True).press('Tab')
+    dialog.get_by_role('button', name='Next record', exact=True).click()
+    page.wait_for_function("previous => { const canvas = document.querySelector('.print-preview canvas'); "
+                           "return canvas && canvas.toDataURL() !== previous; }", arg=previous)
+    dialog.locator('.dlg-x').click()
 
 
 def test_dlabel_open_edit_bind_save_and_test_print(page, app_url, tmp_path):
