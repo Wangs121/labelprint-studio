@@ -1,6 +1,7 @@
 // Templates and products: make each product label from a master label, product table and bulk creation from Excel
 import { S, snapshot, changed } from './state.js';
-import { h, api, toast, dialog, clone, pickFiles, fileToBase64, fieldNames, inFolder } from './util.js';
+import { h, api, toast, dialog, clone, pickFiles, fieldNames, inFolder } from './util.js';
+import { readTable } from './datasources.js';
 import { thumbnail } from './render.js';
 import * as logger from './logger.js';
 import { t } from './i18n.js';
@@ -138,7 +139,8 @@ export async function openProducts(template, templatePath, openFile) {
     const [f] = await pickFiles({ accept: '.xlsx,.csv,.txt' });
     if (!f) return;
     let tb;
-    try { tb = await api('/api/table', { filename: f.name, data: await fileToBase64(f) }); } catch (e) { toast(e.message, 'error'); return; }
+    try { tb = await readTable(f); } catch (e) { toast(e.message, 'error'); return; }
+    if (!tb) return;
     const map = fields.map((fl) => tb.columns.findIndex((c) => c.trim() === fl.trim()));
     if (map.every((i) => i < 0)) {
       toast(t('product.columnsMustMatch', { list: fields.join(t('common.listSep')) }), 'error', 9000);

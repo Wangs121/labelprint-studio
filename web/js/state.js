@@ -12,6 +12,7 @@ export const S = {
   tool: 'select',
   zoom: 1,
   preview: false,     // show variable values instead of {names}
+  previewRow: 1,
   fonts: [],
   fontSet: new Set(),
   settings: {},
@@ -78,6 +79,7 @@ export function setDoc(doc, path) {
   S.path = path;
   S.sel = [];
   S.editingId = null;
+  S.previewRow = 1;
   S.dirty = false;
   undo.length = 0;
   redo.length = 0;

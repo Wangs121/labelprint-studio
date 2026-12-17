@@ -1,8 +1,9 @@
 // Text format bar, properties panel and variables panel
 import { S, on, emit, snapshot, changed, byId, selected } from './state.js';
 import {
-  h, r2, cssFont, api, toast, pickFiles, fileToBase64, fileToDataURL, shrinkImage, uid, dims, clone, confirmBox,
-  VAR_KINDS, varTypeName, newVariable, variableNames, formatDate, previewValues, fieldNames, localDigits,
+  h, r2, cssFont, toast, pickFiles, fileToDataURL, shrinkImage, uid, dims, clone, confirmBox, dialog, esc,
+  VAR_KINDS, varTypeName, newVariable, variableNames, formatDate, previewValues, fieldNames, localDigits, counterText,
+  changeElementReference, elementVariableNames,
 } from './util.js';
 import { ICONS } from './icons.js';
 import { bbox } from './render.js';
@@ -13,9 +14,13 @@ import {
 import { t, isRTL, lang } from './i18n.js';
 import { openImageEditor, turnImage, mirrorImage, resetImage } from './imageeditor.js';
 import { fxOf, isEdited, MODES } from './imagefx.js';
+import { dataBindings, sourcesOf } from './records.js';
+import { createDataSourcesPanel, displaySource, selectField, issueText } from './datasources.js';
 
 let editor;
 let savedRange = null;
+let activeRule = null;
+let syncCanvasContent = null;
 
 const SIZES = [6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48, 54, 60, 72, 96];
 const PRESETS = [[100, 50], [100, 25], [100, 75], [100, 100], [100, 150], [55, 50], [50, 25], [50, 30], [40, 30], [60, 40], [80, 50], [58, 40]];
@@ -189,6 +194,7 @@ export function insertVariable(name) {
     return;
   }
   const sel = selected();
+  if (sel.length === 1 && sel[0].locked) return;
   if (sel.length === 1 && (sel[0].type === 'barcode' || sel[0].type === 'qr')) {
     snapshot();
     sel[0].value = token;
@@ -212,7 +218,7 @@ export function insertVariable(name) {
   const W = S.doc.page.w, H = S.doc.page.h;
   editor.addElement({
     id: uid(), type: 'text', x: r2(W / 2 - 20), y: r2(H / 2 - 5), w: 40, h: 10, rot: 0,
-    html: `<div dir="auto">${token}</div>`, font: S.lastFont || 'Tahoma', size: 14, color: '#000000', bold: false,
+    html: `<div dir="auto">${esc(token)}</div>`, font: S.lastFont || 'Tahoma', size: 14, color: '#000000', bold: false,
     italic: false, underline: false, align: 'center', dir: 'auto', valign: 'middle', lineHeight: 0, letterSpacing: 0,
     pad: [0.5, 0.5, 0.5, 0.5], wrap: true, fit: false, fill: null, stroke: null, strokeW: 0.3, radius: 0, hideEmpty: isField,
   });
@@ -373,6 +379,11 @@ function varMenu(anchor) {
       class: 'menu-item', onmousedown: (e) => e.preventDefault(),
       onclick: () => { close(); const v = addVariable(type); if (v) insertVariable(v.name); },
     }, `+ ${varTypeName(type)}`));
+  }
+  if (S.doc) {
+    menu.append(h('div', { class: 'menu-sep' }), h('button', {
+      class: 'menu-item', type: 'button', onclick: () => { close(); openVariableManager(); },
+    }, t('var.manage')));
   }
   const r = anchor.getBoundingClientRect();
   document.body.append(menu);
@@ -566,14 +577,12 @@ function typeProps(e) {
     }
     case 'barcode':
       return section(t('type.barcode'),
-        field(t('props.value'), textInput('value', e.value, set('value'))),
         row(field(t('props.kind'), sel('format', e.format, [['CODE128', 'Code 128'], ['EAN13', 'EAN-13'], ['EAN8', 'EAN-8'], ['UPC', 'UPC-A'], ['CODE39', 'Code 39'], ['ITF', 'ITF'], ['ITF14', 'ITF-14'], ['codabar', 'Codabar']], set('format'))),
           field(t('props.color'), colorPick('color', e.color || '#000000', set('color'), false))),
         row(check(t('props.showText'), e.showText, set('showText'), 'showText'), field(t('props.textSize'), num('textSize', e.textSize || 8, set('textSize'), { min: 4, step: 0.5, suffix: 'pt' }))),
         hideEmpty());
     case 'qr':
       return section(t('type.qr'),
-        field(t('props.qrText'), textInput('value', e.value, set('value'), true)),
         row(field(t('props.ecc'), sel('ecc', e.ecc || 'M', ['L', 'M', 'Q', 'H'].map((k) => [k, t('ecc.' + k)]), set('ecc'))),
           field(t('props.color'), colorPick('color', e.color || '#000000', set('color'), false))),
         hideEmpty());
@@ -854,28 +863,44 @@ function pagePanel() {
 export function addVariable(type) {
   if (!S.doc) return null;
   const vars = S.doc.variables || (S.doc.variables = []);
-  const v = newVariable(type, vars);
+  const v = newVariable(type, variableNames(S.doc).map((name) => ({ name })));
   mutate(() => vars.push(v), 'vars');
   return v;
 }
 
 const digitOptions = () => [['en', '123'], ['fa', localDigits('123', 'fa')], ['ar', localDigits('123', 'ar')]];
 
-function varCard(v) {
-  const set = (k, fn = (x) => x) => (x) => mutate(() => { v[k] = fn(x); }, 'vars');
+function varCard(v, inline = false, onRename = null) {
+  const set = (k, fn = (x) => x) => (x) => {
+    mutate(() => { v[k] = fn(x); }, 'vars');
+    updateSample();
+  };
   const rename = (x) => {
-    const name = x.trim().replace(/[{}]/g, '');
-    if (!name || name === v.name) return;
+    const name = x.replace(/[{}\r\n]/g, '').trim();
+    if (!name || name === v.name || variableNames(S.doc).includes(name)) {
+      if (name && name !== v.name) toast(t('data.nameTaken', { name }), 'warn');
+      nameInput.value = v.name;
+      return;
+    }
     const old = v.name;
     mutate(() => {
       v.name = name;
-      // Use the new name in every text and barcode
-      const re = new RegExp('\\{\\s*' + old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\}', 'g');
-      for (const e of S.doc.elements) {
-        if (e.html) e.html = e.html.replace(re, `{${name}}`);
-        if (e.value) e.value = e.value.replace(re, `{${name}}`);
-      }
+      if (activeRule?.name === old) activeRule.name = name;
+      for (const e of S.doc.elements) changeElementReference(e, old, name);
     }, 'vars');
+    nameInput.value = v.name;
+    onRename?.();
+  };
+  const nameInput = textInput('name', v.name, rename);
+  nameInput.setAttribute('aria-label', t('var.name'));
+  const sample = h('div', { class: 'var-sample' });
+  const updateSample = () => {
+    if (v.type === 'counter') {
+      const start = Number(v.start ?? 1);
+      sample.textContent = [start, start + Number(v.step || 1)].map((n) => counterText(v, n)).join(listSep());
+    } else if (v.type === 'date') {
+      sample.textContent = t('var.today', { value: formatDate(new Date(Date.now() + (v.offset || 0) * 864e5), v) });
+    }
   };
   const body = [];
   if (v.type === 'field') {
@@ -886,6 +911,7 @@ function varCard(v) {
     body.push(row(field(t('var.start'), num('start', v.start, set('start'), { step: 1 })), field(t('var.step'), num('step', v.step, set('step'), { step: 1 }))));
     body.push(row(field(t('var.pad'), num('pad', v.pad || 0, set('pad', (x) => Math.max(0, Math.round(x))), { step: 1, min: 0 })), field(t('var.digits'), sel('digits', v.digits || 'en', digitOptions(), set('digits')))));
     body.push(row(field(t('var.prefix'), textInput('prefix', v.prefix, set('prefix'))), field(t('var.suffix'), textInput('suffix', v.suffix, set('suffix')))));
+    body.push(sample);
   } else if (v.type === 'date') {
     const now = new Date();
     const formats = ['yyyy/mm/dd', 'yyyy-mm-dd', 'dd/mm/yyyy', 'dd.mm.yyyy', 'mm/dd/yyyy', 'yy/mm/dd', 'yyyy/m/d', 'yyyy/mm']
@@ -894,7 +920,7 @@ function varCard(v) {
       field(t('var.digits'), sel('digits', v.digits || 'en', digitOptions(), set('digits')))));
     body.push(row(field(t('var.format'), sel('format', v.format, formats, set('format'))),
       field(t('var.offset'), num('offset', v.offset || 0, set('offset', (x) => Math.round(x)), { step: 1 }))));
-    body.push(h('div', { class: 'var-sample' }, t('var.today', { value: formatDate(new Date(Date.now() + (v.offset || 0) * 864e5), v) })));
+    body.push(sample);
   } else if (v.type === 'text') {
     body.push(field(t('var.value'), textInput('value', v.value, set('value'))));
     body.push(check(t('var.ask'), v.ask, set('ask'), 'ask'));
@@ -904,48 +930,267 @@ function varCard(v) {
     ta.addEventListener('change', () => mutate(() => { v.values = ta.value.split('\n').map((s) => s.trim()).filter(Boolean); }, 'vars'));
     body.push(ta);
   }
+  updateSample();
   return h('div', { class: 'var-card' },
     h('div', { class: 'var-head' },
       h('span', { class: 'var-type' }, varTypeName(v.type)),
-      textInput('name', v.name, rename),
-      iconBtn('plus', t('var.insert'), () => insertVariable(v.name)),
-      iconBtn('trash', t('var.delete'), () => mutate(() => { S.doc.variables = S.doc.variables.filter((x) => x !== v); }, 'vars'), { class: 'danger' })),
+      nameInput,
+      inline ? null : iconBtn('plus', t('var.insert'), () => insertVariable(v.name)),
+      inline ? null : iconBtn('trash', t('var.delete'), () => mutate(() => { S.doc.variables = S.doc.variables.filter((x) => x !== v); }, 'vars'), { class: 'danger' })),
     ...body);
+}
+
+async function openVariableManager() {
+  const doc = S.doc;
+  if (!doc) return;
+  if (S.editingId) editor.endEdit();
+  let current = doc.variables?.find((v) => v.name === activeRule?.name) || doc.variables?.[0];
+  const list = h('div', { class: 'variable-manager-list' });
+  const detail = h('div', { class: 'variable-manager-detail' });
+  const drawList = () => {
+    list.replaceChildren(...(doc.variables || []).map((v) => h('button', {
+      type: 'button', class: 'data-list-item', 'aria-pressed': String(v === current),
+      onclick: () => { current = v; draw(); },
+    }, h('strong', { dir: 'auto' }, v.name), h('span', { class: 'muted' }, varTypeName(v.type)))));
+  };
+  const draw = () => {
+    drawList();
+    if (!current) {
+      detail.replaceChildren(h('p', { class: 'muted' }, t('fmt.noVariables')));
+      return;
+    }
+    const variable = current;
+    const usage = doc.elements.filter((e) => elementVariableNames(e).includes(variable.name)).length;
+    detail.replaceChildren(varCard(variable, true, drawList), h('div', { class: 'variable-manager-actions' },
+      h('span', { class: 'muted' }, t('data.usage', { n: usage })),
+      h('button', { type: 'button', class: 'linkish danger', onclick: async () => {
+        if (usage && !(await confirmBox(t('var.delete'), t('var.deleteUsed', { name: variable.name, n: usage }), t('var.delete'), true))) return;
+        if (S.doc !== doc) return;
+        mutate(() => { doc.variables = doc.variables.filter((v) => v !== variable); }, 'vars');
+        current = doc.variables[0];
+        draw();
+      } }, t('var.delete'))));
+  };
+  const add = selectField(t('var.add'), [['', t('var.chooseType')], ...VAR_KINDS.map((kind) => [kind, varTypeName(kind)])], '', (kind) => {
+    if (!kind || S.doc !== doc) return;
+    current = addVariable(kind);
+    add.querySelector('select').value = '';
+    draw();
+    detail.querySelector('[data-key="name"]')?.select();
+  });
+  draw();
+  const variables = h('div', { class: 'variable-manager' },
+    h('div', { class: 'variable-manager-nav' }, add, list), detail);
+  const sources = createDataSourcesPanel(doc);
+  const panels = [variables, sources.body];
+  const tabs = [t('vars.title'), t('data.title')].map((label, index) => h('button', {
+    type: 'button', class: 'tab', role: 'tab', id: 'variable-manager-tab-' + index,
+    'aria-controls': 'variable-manager-panel-' + index,
+    onclick: () => showTab(index),
+    onkeydown: (event) => {
+      const other = 1 - index;
+      const next = { ArrowLeft: other, ArrowRight: other, Home: 0, End: tabs.length - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      showTab(next);
+      tabs[next].focus();
+    },
+  }, label));
+  panels.forEach((panel, index) => {
+    panel.id = 'variable-manager-panel-' + index;
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', tabs[index].id);
+  });
+  function showTab(index) {
+    tabs.forEach((tab, i) => {
+      const selected = i === index;
+      tab.classList.toggle('on', selected);
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      panels[i].hidden = !selected;
+    });
+  }
+  showTab(0);
+  const body = h('div', { class: 'no-enter' }, h('div', { class: 'tabs', role: 'tablist', 'aria-label': t('var.manage') }, ...tabs), ...panels);
+  await dialog({ title: t('var.manage'), body, wide: true, buttons: [{ label: t('common.close'), value: null }] });
+  sources.dispose();
 }
 
 function varsPanel() {
   const vars = S.doc.variables || [];
-  const data = S.doc.data;
   const add = h('div', { class: 'btn-row wrap' }, ...VAR_KINDS.map((type) => h('button', { class: 'chip', onclick: () => addVariable(type) }, '+ ' + varTypeName(type))));
-  const table = h('div', { class: 'var-table' },
-    data && data.rows && data.rows.length
-      ? h('div', {}, h('div', { class: 'var-sample' }, t('vars.table', { rows: data.rows.length, cols: data.columns.map((c) => `{${c}}`).join(listSep()) })),
-        h('div', { class: 'btn-row wrap' },
-          ...data.columns.map((c) => h('button', { class: 'chip', dir: 'auto', onclick: () => insertVariable(c) }, `{${c}}`)),
-          h('button', { class: 'chip danger', onclick: () => mutate(() => { delete S.doc.data; }, 'vars') }, t('vars.removeTable'))))
-      : null,
-    h('button', { class: 'btn btn-ghost', onclick: loadTable }, t('vars.loadTable')));
-  const pv = S.preview ? previewValues(S.doc) : null;
-  return section(t('vars.title'),
-    ...vars.map(varCard), add, table,
-    pv && Object.keys(pv).length ? h('div', { class: 'var-sample' }, t('vars.sample', { values: Object.entries(pv).map(([k, v]) => `${k}=${v}`).join(listSep()) })) : null);
+  return section(t('vars.title'), ...vars.map((v) => varCard(v)), add,
+    h('button', { class: 'btn btn-ghost', onclick: openVariableManager }, t('var.manage')));
 }
 
-async function loadTable() {
-  const [f] = await pickFiles({ accept: '.xlsx,.csv,.txt' });
-  if (!f) return;
-  try {
-    const tb = await api('/api/table', { filename: f.name, data: await fileToBase64(f) });
-    if (!tb.rows.length) { toast(t('vars.tableEmpty'), 'warn'); return; }
-    mutate(() => { S.doc.data = tb; }, 'vars');
-    toast(t('vars.tableRead', { n: tb.rows.length }), 'ok');
-  } catch (err) {
-    toast(err.message, 'error');
+function ensureField(doc, source, column) {
+  const existing = dataBindings(doc).find((f) => f.source === source.id && f.column === column);
+  if (existing) return existing.name;
+  const names = new Set(variableNames(doc));
+  const base = column.replace(/[{}\r\n]/g, ' ').trim() || t('data.column');
+  let name = base;
+  for (let i = 2; names.has(name); i++) name = base + ' (' + i + ')';
+  (doc.dataFields ||= []).push({ name, source: source.id, column });
+  return name;
+}
+
+function bindingControls(e, apply, label) {
+  const doc = S.doc;
+  const sources = sourcesOf(doc);
+  const commit = (choice, source, column) => {
+    if (S.doc !== doc || !doc.elements.includes(e)) return;
+    if (S.editingId) editor.endEdit(true);
+    mutate(() => {
+      let name = choice.slice(4);
+      if (source) name = ensureField(doc, source, column);
+      if (choice.startsWith('new:')) {
+        const v = newVariable(name, variableNames(doc).map((value) => ({ name: value })));
+        (doc.variables ||= []).push(v);
+        name = v.name;
+      }
+      activeRule = { id: e.id, name, occurrence: apply(name) ?? 0 };
+    }, 'vars');
+  };
+  const columns = h('div', { class: 'binding-columns', hidden: true });
+  const group = (title, options) => options.length ? h('optgroup', { label: title },
+    ...options.map(([value, text]) => h('option', { value }, text))) : null;
+  const picker = h('select', { class: 'inp', onchange: (event) => {
+    const choice = event.currentTarget.value;
+    const source = sources.find((item) => choice === 'src:' + item.id);
+    columns.hidden = !source;
+    if (source) {
+      columns.replaceChildren(selectField(t('data.column'),
+        [['', t('data.chooseColumn')], ...source.columns.map((column) => [column, column])], '', (column) => {
+          if (column) commit(choice, source, column);
+        }));
+    } else {
+      columns.replaceChildren();
+      if (choice) commit(choice);
+    }
+  } }, h('option', { value: '' }, t('data.chooseRule')),
+  group(t('vars.title'), (doc.variables || []).map((v) => ['var:' + v.name, v.name + ' · ' + varTypeName(v.type)])),
+  group(t('data.title'), sources.map((source) => ['src:' + source.id, displaySource(source)])),
+  group(t('var.add'), VAR_KINDS.map((kind) => ['new:' + kind, varTypeName(kind)])));
+  return h('div', { class: 'binding-picker' }, h('label', { class: 'field' }, h('span', {}, label), picker), columns);
+}
+
+function variableContent(e) {
+  const rich = e.type === 'text';
+  const title = t(rich ? 'data.textContent' : 'data.content');
+  const input = h(rich ? 'div' : e.type === 'qr' ? 'textarea' : 'input', {
+    class: 'inp variable-content', 'data-key': 'content', 'aria-label': title, dir: 'auto',
+    role: rich ? 'textbox' : null, 'aria-multiline': rich ? 'true' : null, contenteditable: rich && !e.locked ? 'true' : null,
+    disabled: !rich && e.locked, spellcheck: false, 'data-placeholder': t('data.editText'),
+  });
+  if (rich) input.innerHTML = e.html || '';
+  else input.value = e.value || '';
+  let editSnapshot = false;
+  let caret;
+  const remember = () => {
+    if (rich) {
+      const selection = window.getSelection();
+      if (selection.rangeCount && input.contains(selection.getRangeAt(0).commonAncestorContainer)) caret = selection.getRangeAt(0).cloneRange();
+    } else if (input.selectionStart !== null) caret = [input.selectionStart, input.selectionEnd];
+  };
+  input.addEventListener('input', () => {
+    const key = rich ? 'html' : 'value';
+    const value = rich ? input.innerHTML : input.value;
+    if (value === (e[key] || '')) return;
+    if (!editSnapshot) { snapshot(); editSnapshot = true; }
+    e[key] = value;
+    changed('sidebar-content');
+    refreshRules();
+  });
+  for (const event of ['keyup', 'pointerup', 'focusout', 'select']) input.addEventListener(event, remember);
+  input.addEventListener('blur', () => { editSnapshot = false; });
+  const finishCanvasEdit = () => {
+    if (S.editingId !== e.id) return;
+    editor.endEdit(true);
+    syncContent();
+  };
+  const syncContent = () => {
+    if (rich && input.innerHTML !== e.html) {
+      input.innerHTML = e.html || '';
+      caret = null;
+      refreshRules();
+    }
+  };
+  syncCanvasContent = syncContent;
+  input.addEventListener('focus', finishCanvasEdit);
+  if (rich) {
+    input.addEventListener('paste', (event) => {
+      event.preventDefault();
+      document.execCommand('insertText', false, event.clipboardData.getData('text/plain'));
+    });
+    input.addEventListener('drop', (event) => event.preventDefault());
   }
+
+  const insert = (name) => {
+    const token = '{' + name + '}';
+    if (rich) {
+      const range = caret || document.createRange();
+      if (!caret || !input.contains(range.commonAncestorContainer)) { range.selectNodeContents(input); range.collapse(false); }
+      range.deleteContents();
+      range.insertNode(document.createTextNode(token));
+      e.html = input.innerHTML;
+    } else {
+      const [start, end] = caret || [input.value.length, input.value.length];
+      e.value = input.value.slice(0, start) + token + input.value.slice(end);
+    }
+  };
+  const rules = h('div', { class: 'object-rules' });
+  function refreshRules() {
+    const names = elementVariableNames(e);
+    const seen = new Map();
+    const refs = names.map((name) => {
+      const occurrence = seen.get(name) || 0;
+      seen.set(name, occurrence + 1);
+      return { name, occurrence };
+    });
+    const active = refs.find((ref) => activeRule?.id === e.id && activeRule.name === ref.name && (activeRule.occurrence ?? 0) === ref.occurrence) || refs[0];
+    const field = dataBindings(S.doc).find((f) => f.name === active?.name);
+    const v = S.doc.variables?.find((item) => item.name === active?.name);
+    const usage = active ? S.doc.elements.filter((obj) => elementVariableNames(obj).includes(active.name)).length : 0;
+    const issues = [];
+    const values = field ? previewValues(S.doc, S.previewRow, issues) : {};
+    const replace = (name) => {
+      changeElementReference(e, active.name, name, active.occurrence);
+      return name === active.name ? active.occurrence : refs.slice(0, refs.indexOf(active)).filter((ref) => ref.name === name).length;
+    };
+    const refOptions = refs.map((ref, index) => [String(index),
+      ref.name + (seen.get(ref.name) > 1 ? ' #' + (ref.occurrence + 1) : '')]);
+    const children = [
+      refs.length ? selectField(t('var.reference'), refOptions, String(refs.indexOf(active)), (value) => {
+        activeRule = { id: e.id, ...refs[Number(value)] };
+        refreshRules();
+        rules.querySelector('select')?.focus();
+      }) : h('div', { class: 'muted' }, t('data.noRules')),
+      active ? h('div', { class: 'muted' }, t('data.usage', { n: usage })) : null,
+      v && !e.locked ? varCard(v, true) : null,
+      field ? h('div', { class: 'var-card' },
+        h('span', {}, displaySource(sourcesOf(S.doc).find((s) => s.id === field.source)) + ' · ' + field.column),
+        h('div', { class: 'var-sample' }, t('data.value', { value: values[field.name] || '—' })),
+        ...issues.filter((issue) => issue.name === field.name).map((issue) => h('div', { class: 'err-text' }, issueText(issue)))) : null,
+      active && !field && !v ? h('div', { class: 'err-text' }, t('data.unknownRule', { name: active.name })) : null,
+      active && !e.locked ? bindingControls(e, replace, t('data.replaceRule')) : null,
+      active && !e.locked ? h('button', { class: 'linkish danger', type: 'button', onclick: () => {
+        if (S.editingId) editor.endEdit(true);
+        mutate(() => replace(null), 'vars');
+      } }, t('data.removeRule')) : null,
+    ];
+    rules.replaceChildren(...children.filter(Boolean));
+  }
+  refreshRules();
+  return [section(title, input,
+    !e.locked ? bindingControls(e, (name) => {
+      if (rich && !caret && input.innerHTML !== e.html) input.innerHTML = e.html || '';
+      insert(name);
+    }, t('data.insertRule')) : null), section(t('data.rules'), rules)];
 }
 
 export function buildProps() {
   const panel = document.getElementById('props');
+  syncCanvasContent = null;
   const active = document.activeElement && panel.contains(document.activeElement) ? document.activeElement.dataset.key : null;
   if (!S.doc) { panel.replaceChildren(); return; }
   const els = selected();
@@ -955,7 +1200,8 @@ export function buildProps() {
   } else if (els.length === 1) {
     const e = els[0];
     parts.push(h('div', { class: 'ptitle' }, t('type.' + e.type), e.locked ? h('span', { class: 'badge' }, t('props.locked')) : null));
-    parts.push(geometry(e), typeProps(e), arrange(els));
+    if (['text', 'barcode', 'qr'].includes(e.type)) parts.push(...variableContent(e));
+    parts.push(typeProps(e), geometry(e), arrange(els));
   } else {
     parts.push(h('div', { class: 'ptitle' }, t('props.selectedCount', { n: els.length })), arrange(els));
   }
@@ -992,7 +1238,8 @@ export function initPanels(ed) {
   });
   on('selection', () => { buildProps(); refreshFormat(); });
   on('change', (what) => {
-    if (what === 'text') return;
+    if (what === 'text') { syncCanvasContent?.(); return; }
+    if (what === 'sidebar-content' || what === 'sidebar-handoff') return;
     if (what === 'nudge-live') return;
     buildProps();
     refreshFormat();
@@ -1008,7 +1255,7 @@ export function initPanels(ed) {
     emit('change', 'view');
   });
   on('focus-prop', () => {
-    const i = document.querySelector('#props [data-key="value"]');
+    const i = document.querySelector('#props [data-key="content"]');
     if (i) { i.focus(); if (i.select) i.select(); }
   });
 }

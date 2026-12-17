@@ -106,7 +106,13 @@ def test_client_log_and_request_log():
     call("/api/log", {"entries": [{"level": "error", "msg": "خطای صفحه", "ctx": {"stack": "at x"}}]})
     st, res = call("/api/library/file?path=nope.lbl")
     assert st == 400
-    text = "\n".join(logs.tail(200))
+    # The handler logs the request after sending the response.
+    deadline = time.monotonic() + 2
+    while True:
+        text = "\n".join(logs.tail(200))
+        if "GET /api/library/file 400" in text or time.monotonic() >= deadline:
+            break
+        time.sleep(0.01)
     assert "[client] خطای صفحه" in text and "GET /api/library/file 400" in text and "POST /api/print/begin 200" in text
     st, errs = call("/api/logs/tail?errors=1")
     assert any("خطای صفحه" in ln for ln in errs["lines"])

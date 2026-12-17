@@ -24,6 +24,19 @@ const folderOf = (p) => (p && p.includes('/') ? p.slice(0, p.lastIndexOf('/')) :
 
 const sentOf = (j) => t('hist.sentOf', { sent: j.sent, planned: j.planned });
 
+function reprintJob(j) {
+  const to = j.sent_to ?? j.c_to;
+  let sourceId;
+  try { sourceId = JSON.parse(j.values_json || '{}').sourceId; } catch { /* older jobs */ }
+  const step = j.c_step || 1;
+  const recordCount = Number.isFinite(to) ? Math.round((to - j.c_from) / step) + 1 : 0;
+  if (!Number.isSafeInteger(recordCount) || recordCount < 1) {
+    toast(t('print.badRange'), 'error');
+    return;
+  }
+  openPrint({ from: j.c_from, to, step, sourceId, recordCount, rowFrom: j.rows_from });
+}
+
 function table(head, rows) {
   return h('table', { class: 'tbl' },
     h('thead', {}, h('tr', {}, ...head.map((x) => h('th', {}, x)))),
@@ -56,7 +69,7 @@ async function labelTab(box, target, close) {
     h('td', {}, j.printer || ''),
     h('td', {}, statusBadge(j.status), j.error ? h('div', { class: 'err-text' }, j.error) : null),
     h('td', {}, isOpen && j.counter && j.c_from !== null ? h('button', {
-      class: 'chip', onclick: () => { close(); openPrint({ from: j.c_from, to: j.sent_to ?? j.c_to }); },
+      class: 'chip', onclick: () => { close(); reprintJob(j); },
     }, t('print.reprint')) : null)));
   const adj = res.adjustments.map((a) => h('div', { class: 'muted' },
     `${formatDateTime(a.ts)}: ` + t('hist.adjusted', { name: a.counter, old: a.old ?? '—', value: a.new }) + (a.note ? ` (${a.note})` : '')));

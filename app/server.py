@@ -178,7 +178,8 @@ class App:
                          lb["meta"]["fonts"], lb["meta"]["warnings"], time.time() - t0)
             return {"labels": labels}
         if path == "/api/table":
-            return tables.read_table(body.get("filename", ""), _b64(body.get("data")) or b"")
+            return tables.read_table(body.get("filename", ""), _b64(body.get("data")) or b"",
+                                     body.get("sheet"), with_sheets=bool(body.get("withSheets")), encoding=body.get("encoding"))
         if path == "/api/printers":
             return printing.list_printers()
         if path == "/api/printer/command":

@@ -9,6 +9,12 @@ let app;
 let tree = null;
 let query = '';
 const open = new Set(JSON.parse(localStorageGet('ls.openFolders') || '[""]'));
+const RECENT_LABELS_KEY = 'ls.recentLabels';
+let recentLabels = [];
+try {
+  const saved = JSON.parse(localStorageGet(RECENT_LABELS_KEY));
+  if (Array.isArray(saved)) recentLabels = saved.filter((id) => typeof id === 'string');
+} catch { /* start with an empty history */ }
 
 function localStorageGet(k) {
   try { return localStorage.getItem(k); } catch (e) { return null; }
@@ -20,6 +26,14 @@ function saveOpen() {
 
 const icon = (n) => h('span', { class: 'ico', html: ICONS[n] });
 const parentOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
+const thumbUrl = (file) => '/api/library/thumb?path=' + encodeURIComponent(file.path) + '&t=' + file.mtime;
+
+function rememberOpenLabel() {
+  const id = S.doc?.uid;
+  if (!id || recentLabels[0] === id) return;
+  recentLabels = [id, ...recentLabels.filter((key) => key !== id)];
+  try { localStorage.setItem(RECENT_LABELS_KEY, JSON.stringify(recentLabels)); } catch { /* keep this session's history */ }
+}
 
 export async function refresh() {
   try {
@@ -37,6 +51,49 @@ function matches(file) {
 
 function folderHas(node) {
   return node.files.some(matches) || node.folders.some(folderHas);
+}
+
+function drawWelcome() {
+  if (S.doc) return;
+  const files = [];
+  function collect(node) {
+    for (const file of node.files) files.push(file);
+    for (const folder of node.folders) collect(folder);
+  }
+  collect(tree);
+
+  const library = document.getElementById('welcome-library');
+  const grid = document.getElementById('welcome-grid');
+  library.hidden = !files.length;
+  document.getElementById('welcome-empty').hidden = !!files.length;
+  if (!files.length) {
+    grid.replaceChildren();
+    return;
+  }
+
+  const ranks = new Map(recentLabels.map((id, index) => [id, index]));
+  const shown = files.filter(matches).sort((a, b) => {
+    const first = ranks.get(a.uid) ?? recentLabels.length;
+    const second = ranks.get(b.uid) ?? recentLabels.length;
+    return first - second || b.mtime - a.mtime || a.path.localeCompare(b.path);
+  });
+  document.getElementById('welcome-no-match').hidden = !!shown.length;
+  const create = h('button', { class: 'welcome-tile welcome-tile-new', type: 'button', onclick: () => app.newLabel() },
+    h('span', { class: 'welcome-tile-preview', 'aria-hidden': 'true' }, icon('newDoc')),
+    h('span', { class: 'welcome-tile-info' }, h('strong', {}, t('welcome.new'))));
+
+  grid.replaceChildren(create, ...shown.map((file) => {
+    const folder = parentOf(file.path);
+    const preview = h('span', { class: 'welcome-tile-preview', 'aria-hidden': 'true' }, file.thumb
+      ? h('img', { src: thumbUrl(file), alt: '', loading: 'lazy', onerror: (event) => event.target.replaceWith(icon('file')) })
+      : icon('file'));
+    return h('button', { class: 'welcome-tile welcome-tile-file', type: 'button', 'data-path': file.path, title: file.path,
+      onclick: () => app.openFile(file.path), oncontextmenu: (event) => menu(event, file, 'file') }, preview,
+    h('span', { class: 'welcome-tile-info' },
+      h('span', { class: 'welcome-tile-name' }, h('strong', { dir: 'auto' }, file.name),
+        file.kind === 'template' ? h('span', { class: 'pill' }, t('lib.template')) : null),
+      h('bdi', { class: 'welcome-tile-folder muted' }, folder || t('lib.title'))));
+  }));
 }
 
 function draw() {
@@ -73,7 +130,7 @@ function draw() {
         onclick: () => app.openFile(f.path),
         oncontextmenu: (e) => menu(e, f, 'file'),
       }, f.thumb
-        ? h('img', { class: 'thumb', loading: 'lazy', src: `/api/library/thumb?path=${encodeURIComponent(f.path)}&t=${f.mtime}` })
+        ? h('img', { class: 'thumb', loading: 'lazy', src: thumbUrl(f) })
         : h('span', { class: 'thumb empty' }, icon('file')),
       // <bdi>: each name keeps its own direction, so "50×100" never reads backwards in a right-to-left interface
       h('span', { class: 'nm' }, h('bdi', {}, f.name)),
@@ -87,6 +144,7 @@ function draw() {
   if (!out.length) out.push(h('div', { class: 'lib-empty' }, query ? t('lib.noMatch') : t('lib.empty')));
   box.replaceChildren(...out);
   document.getElementById('lib-root').classList.toggle('active', S.folder === '');
+  drawWelcome();
 }
 
 function menu(ev, item, kind) {
@@ -283,9 +341,9 @@ export function initLibrary(appApi) {
     }
   });
   pane.addEventListener('dragend', () => { dragPath = null; });
-  on('doc', draw);
+  on('doc', () => { rememberOpenLabel(); draw(); });
   on('printed', () => refresh());
-  refresh();
+  return refresh();
 }
 
 export function currentFolderName() {

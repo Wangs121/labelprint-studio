@@ -85,7 +85,12 @@
     <nav class="tools" id="tools"></nav>
     <section class="workspace" id="workspace" data-tool="select">
       <div class="welcome" id="welcome">
-        <div class="welcome-card">
+        <section class="welcome-library" id="welcome-library" aria-labelledby="welcome-library-title" hidden>
+          <h1 id="welcome-library-title" data-i18n="lib.title">Library</h1>
+          <div class="welcome-grid" id="welcome-grid"></div>
+          <p class="muted" id="welcome-no-match" data-i18n="lib.noMatch" hidden>Nothing found</p>
+        </section>
+        <div class="welcome-card" id="welcome-empty">
           <img class="welcome-logo" src="logo.svg" alt="">
           <div class="welcome-title" data-i18n="app.name">LabelPrint Studio</div>
           <div class="welcome-sub muted" data-i18n="app.tagline">Label designer for thermal label printers</div>

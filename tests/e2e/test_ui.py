@@ -54,6 +54,147 @@ def fake_printer():
     return srv.getsockname()[1], got
 
 
+def test_new_text_edits_in_sidebar_and_manages_variables(page, app_url):
+    page.goto(app_url)
+    page.wait_for_selector("#splash", state="detached", timeout=10000)
+    page.click("#btn-new")
+    dlg = page.locator(".dlg").last
+    dlg.locator("input.inp").first.fill("Sidebar text")
+    dlg.locator(".btn-primary").click()
+    page.wait_for_function("async () => (await import('/js/state.js')).S.doc?.name === 'Sidebar text'")
+
+    page.locator('#tools [data-tool="text"]').click()
+    page.locator(".paper-holder").click()
+    canvas_text = page.locator(".paper-holder .tx")
+    assert canvas_text.get_attribute("contenteditable") == "true"
+    pane = page.locator("#props")
+    content = pane.get_by_role("textbox", name="Text content")
+    content.click()
+    assert content.evaluate("el => el === document.activeElement")
+    content.fill("Item ")
+    content.press("End")
+    assert canvas_text.count() == 1
+
+    pane.get_by_label("Insert variable or column").select_option("new:field")
+    assert canvas_text.inner_text() == "Item {Name}"
+    assert "null" not in pane.locator(".object-rules").inner_text()
+    assert page.locator(".dlg").count() == 0
+    pane.get_by_label("Change reference").select_option("new:counter")
+    assert canvas_text.inner_text() == "Item {Number}"
+    assert pane.get_by_label("Current reference").locator("option").all_text_contents() == ["Number"]
+
+    page.locator(".var-btn").click()
+    page.get_by_role("button", name="Manage variables").click()
+    manager = page.get_by_role("dialog", name="Manage variables")
+    manager.get_by_label("Variable name").fill("Serial")
+    manager.get_by_label("Variable name").press("Tab")
+    manager.get_by_role("button", name="Close", exact=True).last.click()
+    assert canvas_text.inner_text() == "Item {Serial}"
+
+
+def test_data_sources_refresh_and_preview(page, app_url):
+    page.goto(app_url)
+    # Use the file-input fallback so Playwright can select files without a native picker.
+    page.evaluate("() => { window.showOpenFilePicker = undefined; }")
+    page.route('**/api/printer/caps', lambda route: route.fulfill(json={'dpiX': 203, 'dpiY': 203}))
+    page.wait_for_selector("#splash", state="detached", timeout=10000)
+    page.click("#btn-new")
+    dlg = page.locator(".dlg").last
+    dlg.locator("input.inp").first.fill("Data source labels")
+    dlg.locator(".btn-primary").click()
+    page.wait_for_function("async () => (await import('/js/state.js')).S.doc?.name === 'Data source labels'")
+    page.evaluate("""async () => {
+        const { S, changed, select } = await import('/js/state.js');
+        const { defaultsFor } = await import('/js/editor.js');
+        S.doc.elements.push({ ...defaultsFor('text'), id: 'fields', x: 2, y: 3, w: 55, h: 12 });
+        changed('doc');
+        select(['fields']);
+    }""")
+
+    def csv_file(name, data):
+        return {"name": name, "mimeType": "text/csv", "buffer": data.encode("utf-8")}
+
+    assert page.locator("#btn-sources").count() == 0
+    page.locator(".var-btn").click()
+    page.get_by_role("button", name="Manage variables").click()
+    window = page.get_by_role("dialog", name="Manage variables")
+    assert window.get_by_role("tabpanel", name="Variables").is_visible()
+    window.get_by_role("tab", name="Data sources").click()
+    manager = window.get_by_role("tabpanel", name="Data sources")
+    with page.expect_file_chooser() as chooser:
+        manager.get_by_role("button", name="Add Excel / CSV").click()
+    chooser.value.set_files([
+        csv_file("orders.csv", "Code,Text\n" + "".join(f"P{i},order-{i}\n" for i in range(1, 103))),
+        csv_file("products.csv", "ID,Text\n" + "".join(f"P{i},product-{i}\n" for i in reversed(range(1, 103)))),
+    ])
+    manager.get_by_role("button", name=re.compile("products.csv")).click()
+    product = manager.get_by_role("region", name="products.csv")
+    assert "product-102" in product.get_by_role("table", name="Data preview").inner_text()
+    product.get_by_label("Key in primary source").select_option("Code")
+    product.get_by_label("Key in this source").select_option("ID")
+    window.get_by_role("tab", name="Variables").click()
+    assert window.get_by_role("tabpanel", name="Variables").is_visible()
+    window.get_by_role("tab", name="Data sources").click()
+    assert product.get_by_label("Key in this source").input_value() == "ID"
+    window.locator(".dlg-foot").get_by_role("button", name="Close").click()
+
+    pane = page.locator("#props")
+    pane.get_by_role("textbox", name="Text content").fill("Item ")
+    pane.get_by_role("textbox", name="Text content").press("End")
+    pane.get_by_label("Insert variable or column").select_option(label="products.csv")
+    pane.get_by_label("Data column").select_option("Text")
+    assert page.locator(".dlg").count() == 0
+    assert "products.csv" in pane.locator(".object-rules").inner_text()
+
+    page.click("#btn-preview")
+    canvas = page.locator(".paper-holder .tx")
+    assert canvas.inner_text() == "Item product-1"
+    page.get_by_role("button", name="Next record").click()
+    assert canvas.inner_text() == "Item product-2"
+    jump = page.get_by_label("Go to record")
+    jump.fill("102")
+    jump.press("Enter")
+    assert canvas.inner_text() == "Item product-102"
+
+    page.keyboard.press("Escape")
+    pane.get_by_role("button", name="Manage variables").click()
+    window.get_by_role("tab", name="Data sources").click()
+    manager.get_by_role("button", name=re.compile("products.csv")).click()
+    with page.expect_file_chooser() as chooser:
+        product.get_by_role("button", name="Refresh").click()
+    chooser.value.set_files(csv_file("products.csv", "ID,Text\n" + "".join(f"P{i},updated-{i}\n" for i in range(1, 103))))
+    manager.locator(".data-notice").get_by_text("records loaded", exact=False).wait_for()
+    window.locator(".dlg-foot").get_by_role("button", name="Close").click()
+    assert canvas.inner_text() == "Item updated-102"
+
+    port, received = fake_printer()
+    page.click("#btn-print")
+    dlg = page.locator(".dlg").last
+    dlg.locator("select:has(option[value='network'])").select_option("network", timeout=7000)
+    dlg.locator("input[placeholder='192.168.1.50']").fill("127.0.0.1")
+    dlg.get_by_label("Port", exact=True).fill(str(port))
+    dlg.get_by_label("Go to record").fill("102")
+    dlg.get_by_label("Go to record").press("Enter")
+    dlg.locator(".print-records").get_by_text("102", exact=False).wait_for()
+    dlg.locator(".print-preview canvas").wait_for()
+    assert dlg.get_by_label("Go to print page").input_value() == "102"
+    with page.expect_request(lambda req: req.url.endswith('/api/print')) as sent:
+        dlg.get_by_role("button", name="Test print this page").click()
+    assert len(sent.value.post_data_json["pages"]) == 1
+    last_page = sent.value.post_data_json["pages"][0]
+    for _ in range(50):
+        if b"PRINT 1,1" in received:
+            break
+        time.sleep(0.05)
+    assert b"PRINT 1,1" in received
+    dlg.get_by_role("button", name="Previous print page").click()
+    with page.expect_request(lambda req: req.url.endswith('/api/print')) as previous:
+        dlg.get_by_role("button", name="Test print this page").click()
+    assert previous.value.post_data_json["pages"][0]["bits"] != last_page["bits"]
+    dlg.locator(".dlg-foot").get_by_role("button", name="Close").click()
+    page.unroute('**/api/printer/caps')
+
+
 @pytest.fixture(scope="module")
 def app_url():
     port = free_port()
@@ -77,7 +218,8 @@ def page(app_url):
                 browser = p.chromium.launch()
             except Exception as e:  # no browser installed
                 pytest.skip(f"no browser for Playwright: {e}")
-        pg = browser.new_page(viewport={"width": 1400, "height": 860})
+        context = browser.new_context(viewport={"width": 1400, "height": 860})
+        pg = context.new_page()
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(app_url)
@@ -90,10 +232,9 @@ def page(app_url):
 def test_start_new_label_print_and_history(page, app_url):
     page.goto(app_url)
     page.wait_for_selector("#splash", state="detached", timeout=10000)
-    assert page.locator(".welcome-title").inner_text() == "LabelPrint Studio"
     assert page.evaluate("document.documentElement.dir") == "ltr"
 
-    page.click("#welcome-new")
+    page.locator("#welcome-new:visible, .welcome-tile-new:visible").click()
     dlg = page.locator(".dlg").last
     dlg.locator("input.inp").nth(0).fill("Box label")
     dlg.locator(".btn-primary").click()
@@ -366,7 +507,7 @@ def test_label_follows_its_roll(page, app_url):
     assert [dlg.locator("input[type=number]").nth(i).input_value() for i in (0, 1)] == ["48", "25"]
     dlg.locator("input.inp").first.fill("Shelf label")
     dlg.locator(".btn-primary").click()
-    page.wait_for_function("async () => (await import('/js/state.js')).S.doc?.name === 'Shelf label'")
+    page.locator("#doc-title", has_text="Shelf label").wait_for()
     pg = "async () => { const p = (await import('/js/state.js')).S.doc.page; return [p.w, p.h, p.mediaId]; }"
     assert page.evaluate(pg) == [48, 25, "m2x48x25"]
 
@@ -409,7 +550,7 @@ def test_labels_across_same_and_each(page, app_url):
     dlg.locator("select").select_option("m2x48x25")
     dlg.locator("input.inp").first.fill("Across")
     dlg.locator(".btn-primary").click()
-    page.wait_for_function("async () => (await import('/js/state.js')).S.doc?.name === 'Across'")
+    page.locator("#doc-title", has_text="Across").wait_for()
     page.evaluate("async () => { const st = await import('/js/state.js'); st.snapshot();"
                   " st.S.doc.elements.push({ id: 't1', type: 'text', x: 2, y: 3, w: 30, h: 12, html: 'AB 12', size: 24, font: 'Tahoma', rot: 0 });"
                   " st.changed('doc'); }")
@@ -460,3 +601,153 @@ def test_labels_across_same_and_each(page, app_url):
     first, second = roll["xs"]
     assert ink(dots(first), dots(first + roll["labelW"])) > 0
     assert ink(dots(second), dots(second + roll["labelW"])) == 0
+
+
+def test_reprint_preserves_legacy_count_and_requires_replacement_source(page, app_url):
+    saved = page.request.post(app_url + "api/library/save", data={
+        "path": "Legacy reprint", "overwrite": False,
+        "label": {
+            "page": {"w": 50, "h": 25}, "elements": [],
+            "variables": [{"name": "Serial", "type": "counter", "step": 1}],
+            "dataSources": [{"id": "current", "filename": "replacement.csv", "columns": ["Code"],
+                             "rows": [[str(n)] for n in range(100)]}],
+        },
+    }).json()
+    for source_id in (None, "removed"):
+        job = page.request.post(app_url + "api/print/begin", data={
+            "label_uid": saved["uid"], "label_name": "Legacy reprint", "counter": "Serial",
+            "c_from": 10, "c_to": 18, "c_step": 2, "planned": 5,
+            **({"values_json": '{"sourceId":"removed"}'} if source_id else {}),
+        }).json()["job"]
+        page.request.post(app_url + "api/print/end", data={"job": job})
+
+    page.goto(app_url)
+    page.locator(".welcome-tile-file", has_text="Legacy reprint").click()
+    page.locator("#doc-title", has_text="Legacy reprint").wait_for()
+    page.click("#btn-history")
+    page.get_by_role("button", name="Print again", exact=True).last.click()
+    dialog = page.locator(".dlg").last
+    assert dialog.get_by_label("From row").input_value() == "1"
+    assert dialog.get_by_label("To row").input_value() == "5"
+    assert dialog.get_by_label(re.compile("Serial.*: from")).get_attribute("step") == "2"
+    dialog.locator(".dlg-x").click()
+
+    page.click("#btn-history")
+    page.get_by_role("button", name="Print again", exact=True).first.click()
+    source = dialog.get_by_label("Primary source")
+    assert source.input_value() == ""
+    assert "Choose a replacement" in dialog.locator(".print-errors").inner_text()
+    assert not dialog.locator(".print-preview canvas").is_visible()
+    source.select_option("current")
+    dialog.locator(".print-preview canvas").wait_for()
+    assert dialog.get_by_label("To row").input_value() == "5"
+    dialog.locator(".dlg-x").click()
+
+
+def test_csv_connection_isolated_after_save_as_and_remembers_encoding(page, app_url):
+    page.goto(app_url)
+    original = "\u0645\u062d\u0645\u062f"
+    page.evaluate("""() => {
+        const names = ['original.csv', 'copy.csv'];
+        const csv = ['Code,Name\\n001,', 'Code,Name\\n001,Copy data\\n'];
+        const originalBytes = [0xE3, 0xCD, 0xE3, 0xCF, 0x0A];
+        let pick = 0;
+        window.sourceReads = [0, 0];
+        window.showOpenFilePicker = async () => {
+            const i = pick++;
+            return [{ requestPermission: async () => 'granted', getFile: async () => {
+                window.sourceReads[i]++;
+                return new File(i ? [csv[i]] : [csv[i], new Uint8Array(originalBytes)], names[i]);
+            } }];
+        };
+    }""")
+    page.click("#btn-new")
+    dialog = page.locator(".dlg").last
+    dialog.locator("input.inp").first.fill("Source connection original")
+    dialog.locator(".btn-primary").click()
+    page.locator("#doc-title", has_text="Source connection original").wait_for()
+
+    def open_sources():
+        page.locator(".var-btn").click()
+        page.locator(".menu").get_by_role("button", name="Manage variables").click()
+        page.get_by_role("tab", name="Data sources").click()
+        return page.get_by_role("tabpanel", name="Data sources")
+
+    panel = open_sources()
+    panel.get_by_role("button", name="Add Excel / CSV").click()
+    encoding = page.get_by_role("dialog", name="original.csv")
+    encoding.get_by_label("File encoding").select_option("cp1256")
+    assert original in encoding.locator(".data-encoding-preview").inner_text()
+    encoding.locator(".btn-primary").click()
+    panel.get_by_role("table").get_by_text(original).wait_for()
+    dialog.locator(".dlg-x").click()
+
+    page.click("#btn-saveas")
+    dialog.locator("input.inp").first.fill("Source connection copy")
+    dialog.locator(".btn-primary").click()
+    page.locator("#doc-title", has_text="Source connection copy").wait_for()
+    panel = open_sources()
+    panel.get_by_role("button", name="Locate file").click()
+    panel.get_by_role("table").get_by_text("Copy data").wait_for()
+    dialog.locator(".dlg-x").click()
+
+    page.locator(".lib-file", has_text="Source connection original").click()
+    page.locator("#doc-title", has_text="Source connection original").wait_for()
+    panel = open_sources()
+    panel.get_by_role("button", name="Refresh", exact=True).click()
+    panel.locator(".data-notice").get_by_text("records loaded", exact=False).wait_for()
+    assert not encoding.is_visible()
+    assert panel.get_by_role("table").get_by_text(original).is_visible()
+    assert page.evaluate("window.sourceReads") == [2, 1]
+    dialog.locator(".dlg-x").click()
+
+
+def test_home_grid_keeps_recent_labels_first_after_restart(page, app_url):
+    alpha = page.request.post(app_url + "api/library/save", data={
+        "path": "Home test/Alpha", "label": {"elements": []}, "overwrite": False,
+    }).json()["path"]
+    beta = page.request.post(app_url + "api/library/save", data={
+        "path": "Home test/Beta", "label": {"elements": []}, "overwrite": False,
+    }).json()["path"]
+    # Use the same browser profile, but start with a new window and no open label.
+    home = page.context.new_page()
+    try:
+        tiles = home.locator("#welcome-grid .welcome-tile")
+
+        def path_order():
+            return tiles.evaluate_all("nodes => nodes.map(node => node.dataset.path || '')")
+
+        home.route("**/api/library/tree", lambda route: route.fulfill(json={"files": [], "folders": [], "path": ""}))
+        home.goto(app_url)
+        home.wait_for_selector("#splash", state="detached", timeout=10000)
+        assert home.locator("#welcome-new").is_visible()
+        assert not home.locator("#welcome-library").is_visible()
+        home.unroute("**/api/library/tree")
+        home.reload()
+        home.wait_for_selector("#splash", state="detached", timeout=10000)
+        assert tiles.first.get_by_text("New label", exact=True).is_visible()
+        assert not home.locator("#welcome-empty").is_visible()
+        assert alpha in path_order() and beta in path_order()
+        assert tiles.nth(0).bounding_box()["y"] == tiles.nth(1).bounding_box()["y"]
+        assert tiles.nth(0).bounding_box()["x"] != tiles.nth(1).bounding_box()["x"]
+
+        for name in ("Beta", "Alpha"):
+            tile = tiles.filter(has=home.get_by_text(name, exact=True))
+            assert tile.get_by_text("Home test", exact=True).is_visible()
+            tile.click()
+            home.wait_for_function("name => document.getElementById('doc-title').textContent === name", arg=name)
+            home.reload()
+            home.wait_for_selector("#splash", state="detached", timeout=10000)
+
+        renamed = home.request.post(app_url + "api/library/rename", data={"path": alpha, "name": "Renamed Alpha"}).json()["path"]
+        home.reload()
+        tiles.nth(2).wait_for()
+        assert path_order()[:3] == ["", renamed, beta]
+        search = home.locator("#lib-search")
+        search.fill("test/Beta")
+        assert path_order() == ["", beta]
+        search.fill("unknown label")
+        assert home.locator("#welcome-no-match").is_visible()
+        assert path_order() == [""]
+    finally:
+        home.close()

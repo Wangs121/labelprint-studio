@@ -1,7 +1,7 @@
 // Print dialog: roll, automatic rotation, several labels per row, counter range, preview and sending
 import { S, snapshot, changed, emit } from './state.js';
 import {
-  h, api, toast, dialog, confirmBox, buildRecords, usesVariables, formatDate, formatDateTime, counterValue, r2, clone, dims, ltr,
+  h, api, toast, dialog, confirmBox, recordSet, recordRowCount, usesVariables, formatDate, formatDateTime, counterValue, r2, clone, dims, ltr,
 } from './util.js';
 import * as logger from './logger.js';
 import { rasterize, toMono, monoToCanvas, monoToBase64, bbox } from './render.js';
@@ -12,6 +12,9 @@ import {
 import { rotOptions, rotValue } from './panels.js';
 import { openPrinterControl } from './printercontrol.js';
 import { t } from './i18n.js';
+import { displaySource, issueText } from './datasources.js';
+import { primarySource, sourcesOf } from './records.js';
+import { pager } from './pager.js';
 
 const eq = (a, b) => Math.abs(a - b) <= 0.6;
 
@@ -121,7 +124,7 @@ export function plan(recCount, copies, per, fill) {
 }
 
 /** Render rows one by one: {mono, copies, labels, idx, errors} */
-async function* renderRows(label, recs, cfg, onProgress = () => {}) {
+async function* renderRows(label, recs, cfg, onProgress = () => {}, onlyPage = null) {
   const { m, o, dpi, fill, copies, fitMode, prof } = cfg;
   const dpmm = dpi / 25.4;
   const cols = perPrint(m);   // labels in each print
@@ -130,7 +133,7 @@ async function* renderRows(label, recs, cfg, onProgress = () => {}) {
   const cellOf = async (i) => {
     const key = identical ? 0 : i;
     if (!cache.has(key)) {
-      const c = await rasterize(label, { dpi, rotate: o.rot, values: recs[key] || {} });
+      const c = await rasterize(label, { dpi, rotate: o.rot, values: recs.at(key) });
       cache.set(key, { cell: placeCell(c, m, dpmm, o, fitMode), errors: c.errors });
       if (cache.size > 8) cache.delete(cache.keys().next().value);
     }
@@ -142,7 +145,7 @@ async function* renderRows(label, recs, cfg, onProgress = () => {}) {
     const g = label.page.grid || gridOf(m);
     const LW = Math.round(g.w * dpmm), LH = Math.round(g.h * dpmm);
     const cellsOf = async (i) => {
-      const c = await rasterize(label, { dpi, rotate: o.rot, values: recs[i] || {} });
+      const c = await rasterize(label, { dpi, rotate: o.rot, values: recs.at(i) });
       const cells = Array.from({ length: cols }, (_, k) => {
         const at = cellOrigin(g, k);
         const cell = document.createElement('canvas');
@@ -153,6 +156,12 @@ async function* renderRows(label, recs, cfg, onProgress = () => {}) {
       });
       return { cells, errors: c.errors };
     };
+    if (onlyPage !== null) {
+      const idx = Math.floor(onlyPage / copies);
+      const { cells, errors } = await cellsOf(idx);
+      yield { mono: row(cells), cells, copies: 1, labels: cols, idx, errors, indices: [idx] };
+      return;
+    }
     if (identical) {
       const { cells, errors } = await cellsOf(0);
       onProgress(1, 1);
@@ -164,6 +173,17 @@ async function* renderRows(label, recs, cfg, onProgress = () => {}) {
       onProgress(i + 1, recs.length);
       yield { mono: row(cells), cells, copies, labels: copies * cols, idx: i, errors };
     }
+    return;
+  }
+  if (onlyPage !== null) {
+    const indices = pageRecords(onlyPage, recs.length, cfg);
+    const cells = [], errors = [];
+    for (const idx of indices) {
+      const c = await cellOf(idx);
+      cells.push(c.cell);
+      errors.push(...c.errors);
+    }
+    yield { mono: row(cells), cells, copies: 1, labels: cells.length, idx: indices.at(-1), errors, indices };
     return;
   }
   if (identical) {
@@ -183,19 +203,31 @@ async function* renderRows(label, recs, cfg, onProgress = () => {}) {
     }
     return;
   }
-  const items = [];
-  for (let i = 0; i < recs.length; i++) for (let k = 0; k < copies; k++) items.push(i);
-  for (let k = 0; k < items.length; k += cols) {
-    const slice = items.slice(k, k + cols);
+  const count = recs.length * copies;
+  for (let i = 0; i < Math.ceil(count / cols); i++) {
+    const slice = pageRecords(i, recs.length, cfg);
     const cells = [], errors = [];
     for (const idx of slice) {
       const c = await cellOf(idx);
       cells.push(c.cell);
       errors.push(...c.errors);
     }
-    onProgress(Math.min(items.length, k + cols), items.length);
+    onProgress(Math.min(count, (i + 1) * cols), count);
     yield { mono: row(cells), cells, copies: 1, labels: slice.length, idx: slice[slice.length - 1], errors };
   }
+}
+
+function pageRecords(page, count, cfg) {
+  const cells = perPrint(cfg.m);
+  if (cfg.each) return [Math.floor(page / cfg.copies)];
+  if (cfg.fill === 'same') return Array(cells).fill(Math.floor(page / cfg.copies));
+  const first = page * cells;
+  return Array.from({ length: Math.min(cells, count * cfg.copies - first) }, (_, slot) => Math.floor((first + slot) / cfg.copies));
+}
+
+function pageForRecord(index, cfg) {
+  const first = index * cfg.copies;
+  return cfg.each || cfg.fill === 'same' ? first : Math.floor(first / perPrint(cfg.m));
 }
 
 // Preview: grey liner, white labels and what will be printed
@@ -227,6 +259,7 @@ async function browserPrint(label, recs, cfg) {
   const { m } = cfg;
   const urls = [];
   for await (const pg of renderRows(label, recs, cfg)) {
+    if (pg.errors.length) throw new Error(pg.errors[0]);
     const url = monoToCanvas(pg.mono).toDataURL('image/png');
     for (let i = 0; i < pg.copies; i++) urls.push(url);
   }
@@ -249,10 +282,12 @@ async function browserPrint(label, recs, cfg) {
 // Printed ranges such as "1–120, 200–250"
 const rangesText = (rs) => (rs || []).map(([a, b]) => ltr(a === b ? a : `${a}–${b}`)).join(t('common.listSep'));
 
-/** preset: {from, to} to reprint a range from the history */
+/** Presets can restore the counter and source row ranges from print history. */
 export async function openPrint(preset = {}) {
   if (!S.doc) return;
-  const label = S.doc;
+  const doc = S.doc;
+  const path = S.path;
+  const label = { ...doc, page: clone(doc.page), elements: clone(doc.elements), variables: clone(doc.variables || []) };
   const page = label.page;
   const list = await loadPrinters();
   let hist = null;
@@ -262,19 +297,32 @@ export async function openPrint(preset = {}) {
   let prof = profileFor(pickDefaultPrinter(list));
   const vars = label.variables || [];
   const counter = vars.find((v) => v.type === 'counter');
-  const hasRows = (label.data && label.data.rows && label.data.rows.length) || vars.some((v) => v.type === 'list' && (v.values || []).length);
-  const rowsLen = label.data?.rows?.length || Math.max(0, ...vars.filter((v) => v.type === 'list').map((v) => (v.values || []).length));
+  const sources = sourcesOf(label);
+  const missingSource = !!preset.sourceId && !sources.some((s) => s.id === preset.sourceId);
+  if (missingSource && !sources.length) {
+    toast(t('print.historySourceMissing'), 'error');
+    return;
+  }
+  const main = missingSource ? null : primarySource(label, preset.sourceId);
+  const rowsLen = missingSource ? 0 : recordRowCount(label, main?.id);
+  const sourceSelect = sources.length ? h('select', { class: 'inp' },
+    missingSource ? h('option', { value: '', selected: true, disabled: true }, t('print.historyChooseSource')) : null,
+    ...sources.map((s) => h('option', { value: s.id, selected: s.id === main?.id }, displaySource(s)))) : null;
+  const hasRowRange = !!sources.length || (!counter && !!rowsLen);
 
   // ---------- form
   const inp = (attrs) => h('input', { class: 'inp', ...attrs });
+  if (counter && preset.step) counter.step = preset.step;
   const cstep = counter ? Number(counter.step || 1) : 1;
   const lastInfo = counter && hist && hist.counters[counter.name];
   const firstNum = preset.from ?? (lastInfo && lastInfo.last !== null ? lastInfo.last + cstep : (counter ? counter.start ?? 1 : 1));
   const from = counter ? inp({ type: 'number', value: firstNum, step: cstep }) : null;
-  const to = counter ? inp({ type: 'number', value: preset.to ?? firstNum, step: cstep }) : null;
+  const to = counter && !sources.length ? inp({ type: 'number', value: preset.to ?? firstNum, step: cstep }) : null;
   const printedRanges = counter && hist ? hist.ranges[counter.name] || [] : [];
-  const rowFrom = !counter && hasRows ? inp({ type: 'number', value: 1, min: 1, max: rowsLen }) : null;
-  const rowTo = !counter && hasRows ? inp({ type: 'number', value: rowsLen, min: 1, max: rowsLen }) : null;
+  const firstRow = preset.rowFrom ?? 1;
+  const lastRow = preset.recordCount ? firstRow + preset.recordCount - 1 : rowsLen;
+  const rowFrom = hasRowRange ? inp({ type: 'number', value: firstRow, min: 1, max: rowsLen, required: true }) : null;
+  const rowTo = hasRowRange ? inp({ type: 'number', value: lastRow, min: 1, max: rowsLen, required: true }) : null;
   const copies = inp({ type: 'number', value: 1, min: 1, max: 9999 });
   const texts = {}, dates = {};
   const askFields = [];
@@ -375,7 +423,7 @@ export async function openPrint(preset = {}) {
     class: 'btn pa-arrow', type: 'button', title, 'aria-label': title, onclick: () => nudge(dx, dy),
   }, label);
   const adjustWarn = h('div', { class: 'err-text', hidden: true }, t('print.shiftOutside'));
-  const testBtn = h('button', { class: 'btn', type: 'button', onclick: () => testPrint() }, t('print.testOne'));
+  const testBtn = h('button', { class: 'btn', type: 'button', onclick: () => testPrint() }, t('print.testCurrent'));
   const adjustBox = h('div', { class: 'print-adjust' },
     h('div', { class: 'pa-head' }, h('b', {}, t('print.adjustTitle')), testBtn),
     h('div', { class: 'pa-body' },
@@ -394,20 +442,37 @@ export async function openPrint(preset = {}) {
   const countInfo = h('div', { class: 'print-count' });
   const setupInfo = h('div', { class: 'print-setup' });
   const previewBox = h('div', { class: 'print-preview' });
+  let previewPage = 1, focusRecord = null;
+  const pagePager = pager({ prev: 'print.prevPage', next: 'print.nextPage', jump: 'print.goPage' }, (page) => {
+    focusRecord = null;
+    previewPage = page;
+    updatePreview();
+  });
+  const recordPager = pager({ prev: 'data.prevRecord', next: 'data.nextRecord', jump: 'data.goRecord' }, (record) => {
+    focusRecord = record - 1;
+    previewPage = pageForRecord(focusRecord, setup()) + 1;
+    updatePreview();
+  });
+  const pageRecordsInfo = h('div', { class: 'print-records muted', 'aria-live': 'polite' });
   const progress = h('div', { class: 'print-progress', hidden: true }, h('div', { class: 'bar' }), h('span'));
   const errorsBox = h('div', { class: 'print-errors' });
   const fitRow = h('div', { class: 'prow' }, F(t('print.fitLabel'), fitSel), h('span'));
   const fillLabel = h('span', {}, t('print.fillLabel'));
   const fillRow = h('div', { class: 'prow' }, h('label', { class: 'field' }, fillLabel, fillSel), h('span'));
 
-  const records = () => buildRecords(label, {
-    from: from ? parseFloat(from.value) : undefined,
-    to: to ? parseFloat(to.value) : undefined,
-    rowFrom: rowFrom ? parseInt(rowFrom.value, 10) : undefined,
-    rowTo: rowTo ? parseInt(rowTo.value, 10) : undefined,
-    texts: Object.fromEntries(Object.entries(texts).map(([k, v]) => [k, v.value])),
-    dates: Object.fromEntries(Object.entries(dates).map(([k, v]) => [k, v.value])),
-  });
+  const records = () => {
+    if (sourceSelect?.value === '') return { length: 0, problem: t('print.historyChooseSource') };
+    if (rowFrom && (!rowFrom.validity.valid || !rowTo.validity.valid)) return { length: 0, problem: t('print.badRange') };
+    return recordSet(label, {
+      sourceId: sourceSelect?.value,
+      from: from ? parseFloat(from.value) : undefined,
+      to: to ? parseFloat(to.value) : undefined,
+      rowFrom: rowFrom?.valueAsNumber,
+      rowTo: rowTo?.valueAsNumber,
+      texts: Object.fromEntries(Object.entries(texts).map(([k, v]) => [k, v.value])),
+      dates: Object.fromEntries(Object.entries(dates).map(([k, v]) => [k, v.value])),
+    });
+  };
 
   /** Current state: roll, rotation and layout settings */
   const setup = () => {
@@ -450,10 +515,33 @@ export async function openPrint(preset = {}) {
       : perPrint(m) < 2 ? t('print.total', { n: p.labels })
         : p.empty ? t(`print.total${per}Empty`, { n: p.labels, rows: p.rows, empty: p.empty })
           : t(`print.total${per}`, { n: p.labels, rows: p.rows });
+    if (recCount) countInfo.textContent += ' · ' + t('data.rowCount', { n: recCount });
     return p;
   };
 
   let previewToken = 0;
+  const getIssues = (recs, indices, limit = 8) => {
+    const details = [];
+    for (const index of indices) {
+      const issues = [];
+      recs.at(index, issues);
+      for (const message of new Set(issues.map(issueText))) {
+        details.push(t('print.recordIssue', { n: recs.rowFrom + index, message }));
+        if (details.length >= limit) return details;
+      }
+    }
+    return details;
+  };
+  function* recordIndices(count) { for (let i = 0; i < count; i++) yield i; }
+  const validateRecords = (recs) => {
+    if (!recs.length) { toast(recs.problem || t('print.badRange'), 'error'); return false; }
+    if (!recs.checkData) return true;
+    const issues = getIssues(recs, recordIndices(recs.length));
+    if (!issues.length) return true;
+    errorsBox.replaceChildren(...issues.map((message) => h('div', {}, message)));
+    toast(t('print.fixData'), 'error');
+    return false;
+  };
   const updatePreview = async () => {
     const token = ++previewToken;
     const cfg = setup();
@@ -461,24 +549,33 @@ export async function openPrint(preset = {}) {
     const p = describe(cfg, recs.length);
     previewBox.replaceChildren();
     errorsBox.replaceChildren();
-    let shown = 0;
     const dpmm = cfg.dpi / 25.4;
     adjustWarn.hidden = true;
-    for await (const row of renderRows(label, recs, cfg)) {
+    previewPage = Math.max(1, Math.min(previewPage, p.rows));
+    pagePager.update(previewPage, p.rows);
+    if (!recs.length) {
+      recordPager.update(1, 0);
+      pageRecordsInfo.textContent = '';
+      if (recs.problem) errorsBox.append(h('div', {}, recs.problem));
+      return;
+    }
+    const indices = [...new Set(pageRecords(previewPage - 1, recs.length, cfg))];
+    const record = indices.includes(focusRecord) ? focusRecord : indices[0];
+    recordPager.update(record + 1, recs.length);
+    pageRecordsInfo.textContent = t('print.pageRecords', { n: indices.map((i) => recs.rowFrom + i).join(t('common.listSep')) });
+    try {
+      const { value: row } = await renderRows(label, recs, cfg, undefined, previewPage - 1).next();
       if (token !== previewToken) return;
-      if (!shown) {
-        // Ink that the printer offsets or the shift push off the label (onto the liner, or off the edge)
-        const design = countInk(toMono(composePage(cfg.m, row.cells, dpmm, { offX: 0, offY: 0 }), prof.threshold));
-        const onLabel = countInk(row.mono, cfg.m, dpmm);
-        adjustWarn.hidden = design - onLabel <= Math.max(8, design * 0.002);
-      }
+      const design = countInk(toMono(composePage(cfg.m, row.cells, dpmm, { offX: 0, offY: 0 }), prof.threshold));
+      const onLabel = countInk(row.mono, cfg.m, dpmm);
+      adjustWarn.hidden = design - onLabel <= Math.max(8, design * 0.002);
       const pv = previewCanvas(cfg.m, row.mono, dpmm, prof);
       pv.className = 'pv';
-      previewBox.append(h('div', { class: 'pv-wrap' }, pv, h('span', {}, dims(pv.width, pv.height) + (row.copies > 1 ? ` × ${row.copies}` : ''))));
-      for (const err of row.errors) errorsBox.append(h('div', {}, err));
-      if (++shown >= 3) break;
+      previewBox.append(h('div', { class: 'pv-wrap' }, pv, h('span', {}, dims(pv.width, pv.height))));
+      for (const err of [...row.errors, ...getIssues(recs, indices)]) errorsBox.append(h('div', {}, err));
+    } catch (err) {
+      if (token === previewToken) errorsBox.append(h('div', {}, err.message));
     }
-    if (p.rows > shown && token === previewToken) previewBox.append(h('div', { class: 'pv-more' }, t('print.moreRows', { n: p.rows - shown })));
   };
 
   const ready = () => {
@@ -487,16 +584,19 @@ export async function openPrint(preset = {}) {
     return true;
   };
 
-  // One row with the first label(s); not recorded in the history and no numbers are used up
+  // Print one physical page using the current preview's data and layout.
   const testPrint = async () => {
     const cfg = setup();
     if (!ready()) return;
     const recs = records();
-    if (!recs.length) { toast(t('print.badRange'), 'error'); return; }
+    if (!recs.length) { toast(recs.problem || t('print.badRange'), 'error'); return; }
     testBtn.disabled = true;
     try {
-      const first = recs.slice(0, cfg.each ? 1 : perPrint(cfg.m));
-      const it = renderRows(label, first, { ...cfg, copies: 1, fill: cfg.each ? 'same' : 'seq' });
+      const p = plan(recs.length, cfg.copies, perPrint(cfg.m), cfg.fill);
+      const index = Math.min(previewPage, p.rows) - 1;
+      const issues = getIssues(recs, new Set(pageRecords(index, recs.length, cfg)));
+      if (issues.length) throw new Error(issues[0]);
+      const it = renderRows(label, recs, cfg, undefined, index);
       const { value: row } = await it.next();
       if (row.errors.length) throw new Error(row.errors[0]);
       await api('/api/print', {
@@ -518,8 +618,9 @@ export async function openPrint(preset = {}) {
     const cfg = setup();
     if (!ready()) return;
     const recs = records();
-    if (!recs.length) { toast(t('print.badRange'), 'error'); return; }
-    const opt = { from: from ? parseFloat(from.value) : undefined, to: to ? parseFloat(to.value) : undefined };
+    if (!validateRecords(recs)) return;
+    const opt = { from: from ? parseFloat(from.value) : undefined };
+    if (counter) opt.to = counterValue(label, opt, recs.length - 1);
     if (counter) {
       const a = Math.min(opt.from, opt.to), b = Math.max(opt.from, opt.to);
       const hit = printedRanges.filter(([x, y]) => x <= b && y >= a);
@@ -538,13 +639,13 @@ export async function openPrint(preset = {}) {
     let job = null;
     try {
       job = (await api('/api/print/begin', {
-        label_uid: label.uid || null, label_path: S.path, label_name: label.name, kind: label.kind || 'label',
+        label_uid: label.uid || null, label_path: path, label_name: label.name, kind: label.kind || 'label',
         template_uid: (label.fromTemplate || {}).uid || null,
         printer: prof.method === 'network' ? `${prof.host}:${prof.port}` : prof.printer,
         method: prof.method, counter: counter ? counter.name : null, c_from: opt.from ?? null, c_to: opt.to ?? null,
         c_step: counter ? cstep : null, rows_from: rowFrom ? parseInt(rowFrom.value, 10) : null,
         rows_to: rowTo ? parseInt(rowTo.value, 10) : null, copies: cfg.copies, planned: p.labels,
-        values_json: JSON.stringify({ texts: textVals, dates: dateVals, media: cfg.m, rotate: cfg.o.rot, fill: cfg.fill, shift: cfg.shift }),
+        values_json: JSON.stringify({ texts: textVals, dates: dateVals, sourceId: sourceSelect?.value, media: cfg.m, rotate: cfg.o.rot, fill: cfg.fill, shift: cfg.shift }),
       })).job;
     } catch (e) {
       toast(t('print.jobFailed', { error: e.message }), 'error');
@@ -600,13 +701,15 @@ export async function openPrint(preset = {}) {
 
   const rangeRows = [];
   if (counter) {
-    rangeRows.push(h('div', { class: 'prow' }, F(t('print.from', { name: counter.name }), from), F(t('print.to'), to)));
+    rangeRows.push(h('div', { class: 'prow' }, F(t('print.from', { name: counter.name }), from),
+      to ? F(t('print.to'), to) : h('span', { class: 'muted' }, t('print.counterByRow'))));
     if (lastInfo && lastInfo.last !== null) {
       rangeRows.push(h('div', { class: 'print-last' },
         t('print.lastPrint', { n: ltr(lastInfo.last), when: formatDateTime(lastInfo.updated) }),
         printedRanges.length ? h('div', { class: 'muted' }, t('print.printedRanges', { ranges: rangesText(printedRanges) })) : null));
     }
   }
+  if (sourceSelect && (sources.length > 1 || missingSource)) rangeRows.push(F(t('data.primary'), sourceSelect));
   if (rowFrom) rangeRows.push(h('div', { class: 'prow' }, F(t('print.rowFrom'), rowFrom), F(t('print.rowTo'), rowTo)));
 
   const mediaBtn = h('button', {
@@ -614,7 +717,9 @@ export async function openPrint(preset = {}) {
     onclick: () => openMediaManager(mediaSel.value, (id) => { fillMedia(id); updatePreview(); }),
   }, t('page.rollTypes'));
   const body = h('div', { class: 'print-dlg' },
-    h('div', { class: 'print-side' }, previewBox, errorsBox),
+    h('div', { class: 'print-side' },
+      h('div', { class: 'print-navigation' }, h('div', {}, h('span', {}, t('print.previewPage')), pagePager.node),
+        h('div', {}, h('span', {}, t('print.previewRecord')), recordPager.node)), pageRecordsInfo, previewBox, errorsBox),
     h('div', { class: 'print-form' },
       printerRow,
       h('div', { class: 'prow' }, F(t('print.method'), method), F(t('print.rotation'), rotate)),
@@ -633,7 +738,10 @@ export async function openPrint(preset = {}) {
         F(t('print.threshold'), st.threshold)),
       progress,
       h('div', { class: 'btn-row wrap' },
-        h('button', { class: 'linkish', onclick: () => browserPrint(label, records(), setup()) }, t('print.browserPrint')),
+        h('button', { class: 'linkish', onclick: () => {
+          const recs = records();
+          if (validateRecords(recs)) browserPrint(label, recs, setup()).catch((err) => toast(err.message, 'error'));
+        } }, t('print.browserPrint')),
         h('button', { class: 'linkish', onclick: () => openPrinterControl(prof.printer) }, t('pc.open')))));
 
   fill();
@@ -642,6 +750,13 @@ export async function openPrint(preset = {}) {
   const later = () => { clearTimeout(timer); timer = setTimeout(updatePreview, 250); };
   body.addEventListener('input', later);
   body.addEventListener('change', later);
+  if (sourceSelect && rowFrom) sourceSelect.addEventListener('change', () => {
+    rowFrom.max = rowTo.max = recordRowCount(label, sourceSelect.value);
+    rowFrom.value = preset.recordCount ? firstRow : 1;
+    rowTo.value = preset.recordCount ? lastRow : rowTo.max;
+    previewPage = 1;
+    focusRecord = null;
+  });
   method.addEventListener('change', () => { read(); fill(); });
   printerSel.addEventListener('change', async () => {
     const asked = printerSel.value;
@@ -652,7 +767,7 @@ export async function openPrint(preset = {}) {
     if (!(S.settings.printers || {})[baseName(asked)]) {
       try {
         const caps = await api('/api/printer/caps', { printer: asked });
-        if (caps.dpiX && caps.dpiX <= 600 && printerSel.value === asked) {
+        if (caps.dpiX && caps.dpiX <= 600 && printerSel.value === asked && method.value !== 'network') {
           read();
           prof.dpi = caps.dpiX;
           fill();
@@ -664,7 +779,7 @@ export async function openPrint(preset = {}) {
   if (!(S.settings.printers || {})[baseName(prof.printer)] && prof.printer) {
     const asked = prof.printer;
     api('/api/printer/caps', { printer: asked }).then((caps) => {
-      if (!caps.dpiX || caps.dpiX > 600 || printerSel.value !== asked) return;
+      if (!caps.dpiX || caps.dpiX > 600 || printerSel.value !== asked || method.value === 'network') return;
       read();
       if (prof.dpi !== caps.dpiX) { prof.dpi = caps.dpiX; fill(); updatePreview(); }
     }).catch(() => {});
@@ -674,15 +789,15 @@ export async function openPrint(preset = {}) {
     buttons: [{ label: t('print.print'), value: null, primary: true, validate: () => { doPrint(closeFn); return false; } }, { label: t('common.close'), value: null }],
     onOpen: (box, close) => { closeFn = close; updatePreview(); },
   });
+  clearTimeout(timer);
+  previewToken++;
   // The chosen roll and rotation are kept in the label for next time
   const after = { mediaId: mediaSel.value === 'adhoc' ? undefined : mediaSel.value, printRotate: rotate.value, fitMode: fitSel.value, fill: fillSel.value };
   const same = after.mediaId === before.mediaId && after.printRotate === rotValue(before.printRotate)
     && after.fitMode === (before.fitMode || 'fit') && after.fill === (before.fill || 'seq');
-  if (!same) {
-    const now = clone(page);
-    Object.assign(page, before);
+  if (!same && S.doc === doc) {
     snapshot();
-    Object.assign(page, now, after);
+    Object.assign(doc.page, after);
     changed('page');
   }
   return res;

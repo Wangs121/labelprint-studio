@@ -1,6 +1,6 @@
 // App start-up: top bar, tools, shortcuts, opening and saving labels, language and splash
 import { S, on, emit, select, selected, setDoc, doUndo, doRedo, canUndo, canRedo } from './state.js';
-import { h, api, toast, dialog, pickFiles, fileToDataURL, shrinkImage, uid, r2, PXMM, dims, inFolder } from './util.js';
+import { h, api, toast, dialog, pickFiles, fileToDataURL, shrinkImage, uid, r2, PXMM, dims, inFolder, recordRowCount } from './util.js';
 import { t, loadLang, detectLang, applyDom, isRTL, lang } from './i18n.js';
 import { Editor } from './editor.js';
 import { initPanels, applyText, refreshFormat } from './panels.js';
@@ -15,9 +15,12 @@ import { openAbout, langMenu, appMeta } from './about.js';
 import * as logger from './logger.js';
 import { mediaById, mediaList, rollSummary, lastRoll, rememberRoll, fitsRoll } from './media.js';
 import { openPrinterControl } from './printercontrol.js';
+import { migrateSources } from './records.js';
+import { pager } from './pager.js';
 
 const $ = (id) => document.getElementById(id);
 let editor;
+let dataPager;
 let saveTimer = null;
 let saving = false;
 
@@ -37,6 +40,7 @@ function normalize(doc) {
   doc.elements = (doc.elements || []).map((e) => ({ rot: 0, ...e, id: e.id || uid() }));
   doc.variables = doc.variables || [];
   doc.kind = doc.kind || 'label';
+  migrateSources(doc);
   return doc;
 }
 
@@ -286,11 +290,16 @@ function buildChrome() {
   tb('btn-fit', 'fit', t('tb.fit'), () => editor.fit());
   tb('btn-grid', 'grid', t('tb.grid'), () => { S.grid.show = !S.grid.show; $('btn-grid').classList.toggle('on', S.grid.show); editor.drawOverlay(); });
   tb('btn-preview', 'eye', t('tb.previewTip'), () => {
+    if (S.editingId) editor.endEdit();
     S.preview = !S.preview;
-    $('btn-preview').classList.toggle('on', S.preview);
-    editor.render();
     emit('change', 'preview');
   }, t('tb.preview'));
+  dataPager = pager({ prev: 'data.prevRecord', next: 'data.nextRecord', jump: 'data.goRecord' }, (row) => {
+    if (S.editingId) editor.endEdit();
+    S.previewRow = row;
+    emit('change', 'preview');
+  });
+  $('btn-preview').after(dataPager.node);
   tb('btn-print', 'print', t('tb.printTip'), () => openPrint(), t('print.print'));
   tb('btn-history', 'history', t('lib.history'), () => openHistory(), t('tb.history'));
   tb('btn-lang', 'globe', t('lang.title'), (e) => langMenu(e.currentTarget, switchLang), lang.toUpperCase());
@@ -317,6 +326,11 @@ function buildChrome() {
 
 function updateChrome() {
   const has = !!S.doc;
+  const rows = has ? recordRowCount(S.doc) : 0;
+  S.previewRow = Math.max(1, Math.min(rows || 1, S.previewRow));
+  dataPager.update(S.previewRow, S.preview ? rows : 0);
+  $('btn-preview').classList.toggle('on', has && S.preview);
+  $('btn-preview').setAttribute('aria-pressed', String(has && S.preview));
   document.body.classList.toggle('no-doc', !has);
   $('btn-undo').disabled = !canUndo();
   $('btn-redo').disabled = !canRedo();
@@ -460,7 +474,7 @@ async function boot() {
   editor = new Editor($('workspace'));
   window.labelEditor = editor;
   initPanels(editor);
-  initLibrary({
+  const libraryReady = initLibrary({
     openFile, newLabel, closeDoc, pathChanged,
     historyFor: (item) => openHistory({ uid: item.uid, name: item.name, path: item.path }),
     versionsFor: async (path) => { await openFile(path); openVersions(restored); },
@@ -516,6 +530,7 @@ async function boot() {
   let reopen = null;
   try { reopen = localStorage.getItem('ls.reopen'); localStorage.removeItem('ls.reopen'); } catch (e) { /* storage unavailable */ }
   if (reopen) openFile(reopen);
+  await libraryReady;
   hideSplash();
 }
 

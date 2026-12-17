@@ -67,7 +67,7 @@ export class Editor {
   k() { return S.zoom * PXMM; }
 
   ctx(raw) {
-    return { mode: 'edit', values: S.preview ? previewValues(S.doc) : null, dpmm: this.dpmm(), errors: [], fits: [], raw };
+    return { mode: 'edit', values: S.preview ? previewValues(S.doc, S.previewRow) : null, dpmm: this.dpmm(), errors: [], fits: [], raw };
   }
 
   // ------------------------------------------------------------ display
@@ -627,6 +627,7 @@ export class Editor {
     node.spellcheck = false;
     if (!e.html) node.innerHTML = `<div dir="${e.dir || 'auto'}"><br></div>`;
     this.editStart = e.html;
+    this.editDomStart = node.innerHTML;
     this.editSnap = !this.justCreated;
     if (this.editSnap) snapshot();
     node.focus();
@@ -668,28 +669,25 @@ export class Editor {
     emit('editing', true);
   }
 
-  endEdit() {
+  endEdit(fromSidebar = false) {
     const id = S.editingId;
     if (!id) return;
     const e = byId(id);
     const node = this.txNode(id);
     if (node && e) {
-      e.html = node.innerHTML;
+      e.html = node.innerHTML === this.editDomStart ? this.editStart : node.innerHTML;
       node.contentEditable = 'false';
       node.oninput = node.onpaste = node.onkeydown = null;
     }
     S.editingId = null;
-    window.getSelection().removeAllRanges();
-    if (e && !textOf(e.html).trim() && !/<img/i.test(e.html)) {
-      S.doc.elements = S.doc.elements.filter((x) => x.id !== id);
-      if (this.editSnap || this.justCreated) dropLastSnapshot();
-      select([]);
-    } else if (e && this.editSnap && e.html === this.editStart) {
+    const selection = window.getSelection();
+    if (!fromSidebar || node?.contains(selection.anchorNode)) selection.removeAllRanges();
+    if (e && this.editSnap && e.html === this.editStart) {
       dropLastSnapshot();
     }
     this.justCreated = false;
     emit('editing', false);
-    changed('edit-end');
+    changed(fromSidebar ? 'sidebar-handoff' : 'edit-end');
   }
 
   // ------------------------------------------------------------ commands

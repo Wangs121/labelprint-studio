@@ -1,6 +1,7 @@
 // Shared helpers: units, API calls, DOM building, dialogs, calendars and variables
 import * as logger from './logger.js';
 import { t, has, lang } from './i18n.js';
+import { dataBindings, dataRecordReader, primarySource } from './records.js';
 
 export const PXMM = 96 / 25.4;      // CSS pixels per millimetre
 export const PTMM = 25.4 / 72;      // millimetres per point
@@ -129,6 +130,7 @@ export function dialog({ title, body, buttons, wide = false, onOpen }) {
       h('div', { class: 'dlg-body' }, body), footer);
     const back = h('div', { class: 'dlg-back' }, box);
     const onKey = (e) => {
+      if ([...document.querySelectorAll('.dlg-back')].at(-1) !== back) return;
       if (e.key === 'Escape') { e.stopPropagation(); close(null); }
       if (e.key === 'Enter' && e.target.tagName !== 'TEXTAREA' && !e.target.closest('.no-enter')) {
         const p = buttons.find((b) => b.primary);
@@ -291,20 +293,22 @@ export function counterText(v, n) {
 // Every name usable as {name} in this label
 export function variableNames(label) {
   const names = (label.variables || []).map((v) => v.name);
-  for (const c of label.data?.columns || []) if (!names.includes(c)) names.push(c);
+  for (const field of dataBindings(label)) if (!names.includes(field.name)) names.push(field.name);
   return names;
 }
 
-/**
- * The values of every label to print.
- * opt: {from, to, rowFrom, rowTo, texts:{name:value}, dates:{name:value}}
- */
-export function buildRecords(label, opt = {}) {
+export function recordRowCount(label, sourceId) {
+  const source = primarySource(label, sourceId);
+  return source ? source.rows.length : (label.variables || []).reduce((n, v) => v.type === 'list' ? Math.max(n, v.values?.length || 0) : n, 0);
+}
+
+/** Random access to the selected records, without building all of the labels. */
+export function recordSet(label, opt = {}) {
   const vars = label.variables || [];
   const counters = vars.filter((v) => v.type === 'counter');
   const lists = vars.filter((v) => v.type === 'list');
-  const table = label.data && label.data.rows && label.data.rows.length ? label.data : null;
-  const fixed = {};
+  const table = primarySource(label, opt.sourceId);
+  const fixed = Object.create(null);
   for (const v of vars) {
     if (v.type === 'date') {
       const d = new Date();
@@ -320,17 +324,20 @@ export function buildRecords(label, opt = {}) {
   const main = counters[0];
   const from = main ? Number(opt.from ?? main.start ?? 1) : 0;
   const step = main ? Number(main.step || 1) : 1;
-  if (main) {
+  const rowsLen = recordRowCount(label, opt.sourceId);
+  const rowFrom = Math.max(1, Number(opt.rowFrom ?? 1));
+  const rowTo = Math.min(rowsLen, Number(opt.rowTo ?? rowsLen));
+  if (table || (!main && rowsLen)) {
+    count = Math.max(0, rowTo - rowFrom + 1);
+  } else if (main) {
     const to = Number(opt.to ?? from);
     count = Math.max(0, Math.floor((to - from) / step) + 1);
   }
-  const rowsLen = table ? table.rows.length : Math.max(0, ...lists.map((l) => (l.values || []).length));
-  const rowFrom = Math.max(1, Number(opt.rowFrom || 1));
-  const rowTo = Math.min(rowsLen, Number(opt.rowTo || rowsLen));
-  if (!main && rowsLen) count = Math.max(0, rowTo - rowFrom + 1);
-  const recs = [];
-  for (let i = 0; i < count; i++) {
-    const r = { ...fixed };
+  if (!Number.isSafeInteger(count) || !Number.isSafeInteger(rowFrom) || (main && !Number.isFinite(from))) count = 0;
+  const data = dataRecordReader(label, table, usedVariableNames(label));
+  const at = (i, issues) => {
+    if (i < 0 || i >= count) return Object.create(null);
+    const r = Object.assign(Object.create(null), fixed);
     counters.forEach((c, ci) => {
       const start = ci === 0 ? from : Number(c.start || 0);
       r[c.name] = counterText(c, start + i * Number(c.step || 1));
@@ -340,31 +347,60 @@ export function buildRecords(label, opt = {}) {
       const vals = l.values || [];
       r[l.name] = vals.length ? vals[row % vals.length] : '';
     }
-    if (table) {
-      const tr = table.rows[row % table.rows.length] || [];
-      table.columns.forEach((c, ci) => { if (!(c in r)) r[c] = tr[ci] ?? ''; });
-    }
-    recs.push(r);
-  }
-  return recs;
+    data.read(row, r, issues);
+    return r;
+  };
+  return { length: count, at, rowFrom, checkData: data.hasFields };
 }
 
-export function previewValues(label) {
-  return buildRecords(label, {})[0] || {};
+export function previewValues(label, row = 1, issues) {
+  const records = recordSet(label);
+  return records.at(Math.min(records.length, row) - 1, issues);
 }
 
-export const VAR_RE = /\{([^{}\n]{1,40})\}/g;
+export const VAR_RE = /\{([^{}\n]+)\}/g;
+
+function unescapeHtml(s) {
+  if (!s.includes('&')) return s;
+  const node = document.createElement('textarea');
+  node.innerHTML = s;
+  return node.value;
+}
+
+export function elementVariableNames(e) {
+  const parts = e.type === 'text' ? (e.html || '').split(/<[^>]*>/g) : [e.value || ''];
+  return parts.flatMap((part) => [...part.matchAll(VAR_RE)].map((m) => e.type === 'text' ? unescapeHtml(m[1].trim()) : m[1].trim()));
+}
+
+export function changeElementReference(e, oldName, newName, occurrence = null) {
+  const replacement = newName ? '{' + newName + '}' : '';
+  let seen = 0;
+  const replace = (token, name, asHtml) => {
+    const key = asHtml ? unescapeHtml(name.trim()) : name.trim();
+    if (key !== oldName || (occurrence !== null && seen++ !== occurrence)) return token;
+    return asHtml ? esc(replacement) : replacement;
+  };
+  if (e.type === 'text') e.html = (e.html || '').replace(/(<[^>]*>)|([^<]+)/g, (m, tag, part) => tag ||
+    part.replace(VAR_RE, (token, name) => replace(token, name, true)));
+  else if (e.type === 'barcode' || e.type === 'qr') e.value = (e.value || '').replace(VAR_RE, (token, name) => replace(token, name, false));
+}
+
+export function usedVariableNames(label, includeHidden = false) {
+  return new Set((label.elements || []).filter((e) => includeHidden || !e.hidden).flatMap(elementVariableNames));
+}
 
 export function substitute(str, values) {
   if (!values || !str) return str;
-  return String(str).replace(VAR_RE, (m, n) => (n.trim() in values ? String(values[n.trim()]) : m));
+  return String(str).replace(VAR_RE, (m, n) => (Object.hasOwn(values, n.trim()) ? String(values[n.trim()]) : m));
 }
 
 // Replace variables in text only (never inside HTML tags)
 export function substituteHtml(html, values) {
   if (!values || !html || html.indexOf('{') < 0) return html;
-  return html.replace(/(<[^>]*>)|([^<]+)/g, (m, tag, text) => (tag ? tag
-    : text.replace(VAR_RE, (mm, n) => (n.trim() in values ? esc(values[n.trim()]) : mm))));
+  return html.replace(/(<[^>]*>)|([^<]+)/g, (m, tag, text) => tag || text.replace(VAR_RE, (token, name) => {
+    const key = unescapeHtml(name.trim());
+    return Object.hasOwn(values, key) ? esc(values[key]) : token;
+  }));
 }
 
 // The numeric value of the main counter for the i-th label (recorded in print history)
@@ -379,15 +415,12 @@ export const fieldNames = (label) => (label.variables || []).filter((v) => v.typ
 
 // Are all {variables} of an element empty? (for "hide when empty")
 export function emptyByVars(e, values) {
-  const src = e.type === 'text' ? (e.html || '').replace(/<[^>]*>/g, '') : (e.value || '');
-  const names = [...src.matchAll(VAR_RE)].map((m) => m[1].trim());
+  const names = elementVariableNames(e);
   if (!names.length) return false;
-  return names.every((n) => n in values && !String(values[n] ?? '').trim());
+  return names.every((n) => Object.hasOwn(values, n) && !String(values[n] ?? '').trim());
 }
 
 export function usesVariables(label) {
-  const names = variableNames(label);
-  if (!names.length) return false;
-  const re = new RegExp('\\{\\s*(' + names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')\\s*\\}');
-  return label.elements.some((e) => re.test(e.html || '') || re.test(e.value || ''));
+  const used = usedVariableNames(label);
+  return variableNames(label).some((name) => used.has(name));
 }
