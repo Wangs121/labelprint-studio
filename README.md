@@ -185,7 +185,13 @@ Labels are rendered at the printer's resolution (203, 300 or 600 dpi) in sharp b
 - Microsoft Edge (built into Windows) or Google Chrome
 - For a USB printer: the printer installed in Windows with its driver (for TSC printers, the driver from the TSC website). A network printer only needs its IP address.
 
-### Install in 4 steps
+### Windows installer
+
+Run the setup executable to install for your Windows account and add LabelPrint Studio to the Start menu. Build it locally with Inno Setup 6 by running `.\build_installer.ps1`.
+
+Find the installer at `dist\LabelPrintStudio-v<version>-win64-setup.exe`. The installer edition keeps labels, settings, and print history in `%LOCALAPPDATA%\LabelPrintStudio\data` across upgrades and uninstall. To move data from the portable edition, close it and copy its `data` folder to that location before the first launch.
+
+### Portable install in 4 steps
 
 You do **not** need to install Python or anything else; everything is included.
 
@@ -200,7 +206,17 @@ You do **not** need to install Python or anything else; everything is included.
 
 Close the app, download and extract the new zip, then copy the folders `app`, `web`, `python`, the file `run.py` and the `.bat` files over your installation folder. Your `data` folder (labels, settings, print history) stays untouched.
 
+### Open and edit DLabel files
+
+Use **Import** (Ctrl+O) or drag a `.ddl` file onto the canvas. The app opens supported text, rectangles, and tables as editable objects. It saves your edits as a label in its library. Opening the same DLabel file again in the same folder reopens that editable copy. The import report identifies unsupported objects, styles, and data rules that need attention before printing.
+
+In Windows **Settings → Apps → Default apps**, set **LabelPrint Studio** as the default for `.ddl` to open files by double-clicking them in Explorer. The installer registers the app automatically. For the portable edition, run **Register DLabel File Association.bat** before setting the default. When running from source, use `python run.py --register-ddl` to register or `python run.py --open "C:\Labels\example.ddl"` to open a specific file.
+
+To create a table, choose **Table** on the left and click or drag on the label. Select a cell to edit its text and variable bindings, then use the right panel to change its alignment and table layout.
+
 ### Uninstall
+
+For the installed edition, uninstall **LabelPrint Studio** from **Windows Settings → Apps → Installed apps**.
 
 Run **`Stop LabelPrint Studio.bat`** in the installation folder (it ends every running part of the app, also of older versions or other copies), then delete the folder and the desktop shortcut. Copy the `data` folder somewhere first if you want to keep your labels. The app window's own browser profile is in `%LOCALAPPDATA%\LabelPrintStudio\browser`; you can delete it too.
 

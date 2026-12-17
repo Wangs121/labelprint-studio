@@ -1,14 +1,18 @@
 // Editing canvas: label display, selection, move/resize/rotate, creating elements and in-place text editing
 import { S, emit, on, snapshot, changed, select, byId, selected, dropLastSnapshot } from './state.js';
-import { PXMM, uid, clamp, r2, h, clone, previewValues } from './util.js';
+import { PXMM, uid, clamp, r2, h, clone, previewValues, dialog } from './util.js';
 import { renderElement, renderLabel, applyFits, bbox } from './render.js';
 import { mediaById, perPrint, layout as rollLayout, gridOf, cellOrigin, isEach, showRow } from './media.js';
 import { t } from './i18n.js';
 import { onReady } from './imagefx.js';
+import { newCell, tableCountInput } from './table.js';
 
 const HANDLES = { nw: [-1, -1], n: [0, -1], ne: [1, -1], e: [1, 0], se: [1, 1], s: [0, 1], sw: [-1, 1], w: [-1, 0] };
 
-export function defaultsFor(kind) {
+export function defaultsFor(kind, rowCount = 3, columnCount = 2) {
+  if (kind === 'table') return { type: 'table', columns: Array(columnCount).fill(1), rows: Array(rowCount).fill(1),
+    stroke: '#000000', strokeW: 0.2,
+    cells: Array.from({ length: rowCount }, () => Array.from({ length: columnCount }, () => newCell(uid(), S.lastFont))) };
   const d = {
     text: {
       type: 'text', html: '', font: S.lastFont || 'Tahoma', size: 14, color: '#000000', bold: false, italic: false,
@@ -24,7 +28,19 @@ export function defaultsFor(kind) {
   return clone(d[kind]);
 }
 
-const DEFAULT_SIZE = { text: [40, 10], rect: [20, 12], ellipse: [15, 15], barcode: [45, 16], qr: [18, 18] };
+const DEFAULT_SIZE = { text: [40, 10], rect: [20, 12], ellipse: [15, 15], barcode: [45, 16], qr: [18, 18], table: [54, 30] };
+
+function askTableSize() {
+  const rows = tableCountInput(3);
+  const columns = tableCountInput(2);
+  const field = (label, input) => h('label', { class: 'field' }, h('span', {}, t(label)), input);
+  return dialog({
+    title: t('table.new'),
+    body: h('div', { class: 'prow' }, field('table.rowCount', rows), field('table.columnCount', columns)),
+    buttons: [{ label: t('common.ok'), primary: true, validate: () => rows.reportValidity() && columns.reportValidity(),
+      value: () => [rows.valueAsNumber, columns.valueAsNumber] }, { label: t('common.cancel'), value: null }],
+  });
+}
 
 export function textOf(html) {
   const t = document.createElement('template');
@@ -237,6 +253,14 @@ export class Editor {
     const keep = this.temp;
     ov.replaceChildren();
     if (!S.doc) return;
+    const marked = this.paper?.querySelector('[data-cell-selected]');
+    marked?.removeAttribute('data-cell-selected');
+    if (S.tableCell && S.sel.length === 1 && S.sel[0] === S.tableCell.tableId) {
+      const { tableId, row, column } = S.tableCell;
+      const target = [...this.paper?.children || []].find((node) => node.dataset.id === tableId);
+      target?.querySelector('[data-table-row="' + row + '"][data-table-column="' + column + '"]')
+        ?.setAttribute('data-cell-selected', '');
+    }
     const k = this.k();
     if (S.grid.show) {
       const g = S.grid.size * k;
@@ -336,7 +360,11 @@ export class Editor {
         select(S.sel.includes(id) ? S.sel.filter((x) => x !== id) : [...S.sel, id]);
         return;
       }
-      if (!S.sel.includes(id)) select([id]);
+      const cell = ev.target.closest('[data-table-row]');
+      if (cell || S.tableCell?.tableId === id) {
+        S.tableCell = cell ? { tableId: id, row: Number(cell.dataset.tableRow), column: Number(cell.dataset.tableColumn) } : null;
+        select([id]);
+      } else if (!S.sel.includes(id)) select([id]);
       const movable = selected().filter((e) => !e.locked);
       this.drag = { kind: 'move', start: p, orig: movable.map(clone), moved: false };
     } else {
@@ -396,6 +424,7 @@ export class Editor {
     const e = byId(node.dataset.id);
     if (!e) return;
     if (e.type === 'text') this.startEdit(e.id, ev);
+    else if (e.type === 'table') emit('focus-prop', e);
     else if (e.type === 'image' && !e.locked) emit('image-edit', e);
     else emit('focus-prop', e);
   }
@@ -565,7 +594,7 @@ export class Editor {
     pl.setAttribute('stroke-width', S.pen.width * k);
   }
 
-  finishCreate(d, p) {
+  async finishCreate(d, p) {
     this.setTemp(null);
     const W = S.doc.page.w, H = S.doc.page.h;
     let el;
@@ -579,10 +608,18 @@ export class Editor {
         const w = Math.min(dw, W), hh = Math.min(dh, H);
         r = { x: clamp(p.x - w / 2, 0, Math.max(0, W - w)), y: clamp(p.y - hh / 2, 0, Math.max(0, H - hh)), w, h: hh };
       }
-      el = { ...defaultsFor(d.tool), x: r2(r.x), y: r2(r.y), w: r2(Math.max(r.w, 1)), h: r2(Math.max(r.h, 1)) };
+      let dimensions = [];
+      if (d.tool === 'table') {
+        const doc = S.doc;
+        emit('tool', 'select');
+        dimensions = await askTableSize();
+        if (!dimensions || S.doc !== doc) return;
+      }
+      el = { ...defaultsFor(d.tool, ...dimensions), x: r2(r.x), y: r2(r.y), w: r2(Math.max(r.w, 1)), h: r2(Math.max(r.h, 1)) };
     }
     el.id = uid();
     el.rot = 0;
+    if (el.type === 'table') S.tableCell = { tableId: el.id, row: 0, column: 0 };
     this.addElement(el);
     emit('tool', 'select');
     if (el.type === 'text') {

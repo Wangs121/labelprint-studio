@@ -8,6 +8,7 @@ export const S = {
   path: null,         // its path in the library
   dirty: false,
   sel: [],            // ids of the selected elements
+  tableCell: null,
   editingId: null,    // text element being edited in place
   tool: 'select',
   zoom: 1,
@@ -78,6 +79,7 @@ export function setDoc(doc, path) {
   S.doc = doc;
   S.path = path;
   S.sel = [];
+  S.tableCell = null;
   S.editingId = null;
   S.previewRow = 1;
   S.dirty = false;
@@ -90,6 +92,7 @@ export function setDoc(doc, path) {
 
 export function select(ids) {
   S.sel = ids.filter((id, i) => ids.indexOf(id) === i);
+  if (S.sel.length !== 1 || S.sel[0] !== S.tableCell?.tableId) S.tableCell = null;
   emit('selection');
 }
 

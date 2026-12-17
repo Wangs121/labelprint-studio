@@ -6,6 +6,7 @@ import json
 import mimetypes
 import os
 import platform
+import secrets
 import sys
 import threading
 import time
@@ -13,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import backup, fonts, logs, meta, printing, tables
+from . import backup, dlabel, fonts, logs, meta, printing, tables
 from .errors import AppError
 from .history import History
 from .library import Library
@@ -68,6 +69,8 @@ class App:
         self.clients: dict[str, float] = {}
         self.last_contact = time.time()
         self.said_bye = False
+        self._dlabel_pending = {}
+        self._dlabel_lock = threading.Lock()
         threading.Thread(target=self._startup_report, name="startup", daemon=True).start()
         threading.Thread(target=self._backup_loop, name="backup", daemon=True).start()
 
@@ -98,7 +101,7 @@ class App:
             # Also a sign of life: a second start of the app checks here before it opens its window
             # (and replaces this server if it belongs to another installation or version)
             self.last_contact = time.time()
-            return {"ok": True, **meta.as_dict(), "root": str(ROOT)}
+            return {"ok": True, **meta.as_dict(), "root": str(ROOT), "dlabel": True}
         if path == "/api/ping":
             self.clients[str(body.get("client", "?"))] = self.last_contact = time.time()
             self.said_bye = False
@@ -167,11 +170,41 @@ class App:
             return {"ok": True}
         if path == "/api/versions/restore":
             return lib.restore_version(body["path"], body["id"])
+        if path == "/api/dlabel/open" and method == "POST":
+            name = body.get("filename", "")
+            if not isinstance(name, str) or not name.lower().endswith(".ddl"):
+                raise AppError("ddl.invalid", "This is not a supported DLabel file.")
+            try:
+                data = base64.b64decode(body.get("data", ""), validate=True)
+            except (ValueError, TypeError) as exc:
+                raise AppError("ddl.invalid", "This is not a supported DLabel file.") from exc
+            label, preview = dlabel.read(name, data)
+            folder = body.get("folder", "")
+            if not isinstance(folder, str):
+                raise AppError("lib.bad_path", "Invalid path")
+            opened = lib.open_dlabel(folder, label, preview)
+            if body.get("launch") is True:
+                token = secrets.token_urlsafe(24)
+                now = time.monotonic()
+                with self._dlabel_lock:
+                    self._dlabel_pending = {k: v for k, v in self._dlabel_pending.items() if v[0] > now}
+                    if len(self._dlabel_pending) >= 100:
+                        del self._dlabel_pending[next(iter(self._dlabel_pending))]
+                    self._dlabel_pending[token] = (now + 300, opened)
+                return {"token": token}
+            return {"path": opened}
+        if path == "/api/dlabel/launch" and method == "POST":
+            token = body.get("token")
+            with self._dlabel_lock:
+                pending = self._dlabel_pending.pop(token, None) if isinstance(token, str) else None
+            if pending and pending[0] > time.monotonic():
+                return {"path": pending[1]}
+            raise AppError("ddl.launch_expired", "Open the DLabel file again from Windows or from the app.")
         if path == "/api/import":
             name = body.get("filename", "")
             data = _b64(body.get("data")) or b""
             t0 = time.time()
-            labels = import_file(name, data)
+            labels = [dlabel.read(name, data)[0]] if name.lower().endswith(".ddl") else import_file(name, data)
             for lb in labels:
                 LOG.info("Imported '%s' (%d bytes): %d elements, %.0fx%.0f mm, fonts=%s warnings=%s, %.2f s",
                          name, len(data), len(lb["elements"]), lb["page"]["w"], lb["page"]["h"],
@@ -277,6 +310,8 @@ def make_handler(app: App):
             body, size = {}, 0
             if method == "POST":
                 size = int(self.headers.get("Content-Length") or 0)
+                if path == "/api/dlabel/open" and not 0 <= size <= 4 * ((dlabel.MAX_BYTES + 2) // 3) + 4096:
+                    return self._json(400, {"error": "This is not a supported DLabel file.", "code": "ddl.invalid"})
                 raw = self.rfile.read(size) if size else b""
                 try:
                     body = json.loads(raw.decode("utf-8")) if raw else {}

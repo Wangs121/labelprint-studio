@@ -16,6 +16,7 @@ import { openImageEditor, turnImage, mirrorImage, resetImage } from './imageedit
 import { fxOf, isEdited, MODES } from './imagefx.js';
 import { dataBindings, sourcesOf } from './records.js';
 import { createDataSourcesPanel, displaySource, selectField, issueText } from './datasources.js';
+import { getTableCell, MAX_TRACKS, newCell, resizeTable, tableCountInput, trackSizes } from './table.js';
 
 let editor;
 let savedRange = null;
@@ -41,7 +42,8 @@ function iconBtn(name, title, onclick, extra = {}) {
 
 // ================================================================= text formatting
 function textTargets() {
-  return selected().filter((e) => e.type === 'text' && !e.locked);
+  return selected().filter((e) => !e.locked).map((e) => e.type === 'table' ? getTableCell(e, S.tableCell) : e)
+    .filter((e) => e?.type === 'text');
 }
 
 function editingNode() {
@@ -195,6 +197,11 @@ export function insertVariable(name) {
   }
   const sel = selected();
   if (sel.length === 1 && sel[0].locked) return;
+  if (sel.length === 1 && sel[0].type === 'table') {
+    const cell = getTableCell(sel[0], S.tableCell);
+    if (cell) mutate(() => { cell.html += esc(token); }, 'vars');
+    return;
+  }
   if (sel.length === 1 && (sel[0].type === 'barcode' || sel[0].type === 'qr')) {
     snapshot();
     sel[0].value = token;
@@ -1038,7 +1045,7 @@ function bindingControls(e, apply, label) {
   const doc = S.doc;
   const sources = sourcesOf(doc);
   const commit = (choice, source, column) => {
-    if (S.doc !== doc || !doc.elements.includes(e)) return;
+    if (S.doc !== doc || !doc.elements.some((item) => item === e || (item.type === 'table' && item.cells.some((row) => row.includes(e))))) return;
     if (S.editingId) editor.endEdit(true);
     mutate(() => {
       let name = choice.slice(4);
@@ -1074,13 +1081,13 @@ function bindingControls(e, apply, label) {
   return h('div', { class: 'binding-picker' }, h('label', { class: 'field' }, h('span', {}, label), picker), columns);
 }
 
-function variableContent(e) {
+function variableContent(e, locked = e.locked) {
   const rich = e.type === 'text';
   const title = t(rich ? 'data.textContent' : 'data.content');
   const input = h(rich ? 'div' : e.type === 'qr' ? 'textarea' : 'input', {
     class: 'inp variable-content', 'data-key': 'content', 'aria-label': title, dir: 'auto',
-    role: rich ? 'textbox' : null, 'aria-multiline': rich ? 'true' : null, contenteditable: rich && !e.locked ? 'true' : null,
-    disabled: !rich && e.locked, spellcheck: false, 'data-placeholder': t('data.editText'),
+    role: rich ? 'textbox' : null, 'aria-multiline': rich ? 'true' : null, contenteditable: rich && !locked ? 'true' : null,
+    disabled: !rich && locked, spellcheck: false, 'data-placeholder': t('data.editText'),
   });
   if (rich) input.innerHTML = e.html || '';
   else input.value = e.value || '';
@@ -1128,6 +1135,10 @@ function variableContent(e) {
   const insert = (name) => {
     const token = '{' + name + '}';
     if (rich) {
+      if (!input.textContent && !input.querySelector('img')) {
+        input.replaceChildren();
+        caret = null;
+      }
       const range = caret || document.createRange();
       if (!caret || !input.contains(range.commonAncestorContainer)) { range.selectNodeContents(input); range.collapse(false); }
       range.deleteContents();
@@ -1166,14 +1177,14 @@ function variableContent(e) {
         rules.querySelector('select')?.focus();
       }) : h('div', { class: 'muted' }, t('data.noRules')),
       active ? h('div', { class: 'muted' }, t('data.usage', { n: usage })) : null,
-      v && !e.locked ? varCard(v, true) : null,
+      v && !locked ? varCard(v, true) : null,
       field ? h('div', { class: 'var-card' },
         h('span', {}, displaySource(sourcesOf(S.doc).find((s) => s.id === field.source)) + ' · ' + field.column),
         h('div', { class: 'var-sample' }, t('data.value', { value: values[field.name] || '—' })),
         ...issues.filter((issue) => issue.name === field.name).map((issue) => h('div', { class: 'err-text' }, issueText(issue)))) : null,
       active && !field && !v ? h('div', { class: 'err-text' }, t('data.unknownRule', { name: active.name })) : null,
-      active && !e.locked ? bindingControls(e, replace, t('data.replaceRule')) : null,
-      active && !e.locked ? h('button', { class: 'linkish danger', type: 'button', onclick: () => {
+      active && !locked ? bindingControls(e, replace, t('data.replaceRule')) : null,
+      active && !locked ? h('button', { class: 'linkish danger', type: 'button', onclick: () => {
         if (S.editingId) editor.endEdit(true);
         mutate(() => replace(null), 'vars');
       } }, t('data.removeRule')) : null,
@@ -1182,10 +1193,94 @@ function variableContent(e) {
   }
   refreshRules();
   return [section(title, input,
-    !e.locked ? bindingControls(e, (name) => {
+    !locked ? bindingControls(e, (name) => {
       if (rich && !caret && input.innerHTML !== e.html) input.innerHTML = e.html || '';
       insert(name);
     }, t('data.insertRule')) : null), section(t('data.rules'), rules)];
+}
+
+function tableProps(table) {
+  const cell = getTableCell(table, S.tableCell);
+  const selection = cell ? S.tableCell : { tableId: table.id, row: 0, column: 0 };
+  const selectCell = (key, value) => {
+    S.tableCell = value === '' ? null : { ...selection, [key]: Number(value) };
+    emit('selection');
+  };
+  const choices = (tracks) => tracks.map((_, index) => [index, String(index + 1)]);
+  const axis = (key, size, index, label) => {
+    const tracks = trackSizes(table[key], table[size]);
+    return field(t(label), num(key, r2(tracks[index]), (value) => {
+      if (value < 0.5 || value > 1000) return;
+      mutate(() => {
+        tracks[index] = value;
+        table[key] = tracks;
+        table[size] = tracks.reduce((sum, track) => sum + track, 0);
+      });
+    }, { min: 0.5, max: 1000, suffix: 'mm' }));
+  };
+  const changeTrack = (key, delta) => {
+    const isRow = key === 'rows';
+    const position = isRow ? 'row' : 'column';
+    const index = selection[position];
+    const size = isRow ? 'h' : 'w';
+    const tracks = trackSizes(table[key], table[size]);
+    mutate(() => {
+      if (delta > 0) {
+        tracks.splice(index + 1, 0, tracks[index]);
+        if (isRow) table.cells.splice(index + 1, 0, table.columns.map(() => newCell(uid(), S.lastFont)));
+        else for (const row of table.cells) row.splice(index + 1, 0, newCell(uid(), S.lastFont));
+      } else {
+        tracks.splice(index, 1);
+        if (isRow) table.cells.splice(index, 1);
+        else for (const row of table.cells) row.splice(index, 1);
+      }
+      table[key] = tracks;
+      table[size] = tracks.reduce((sum, track) => sum + track, 0);
+      S.tableCell = { ...selection, [position]: delta > 0 ? index + 1 : Math.min(index, tracks.length - 1) };
+    });
+  };
+  const action = (label, key, delta) => h('button', { type: 'button', class: 'btn',
+    disabled: delta > 0 ? table[key].length >= MAX_TRACKS : table[key].length <= 1,
+    onclick: () => changeTrack(key, delta) }, t(label));
+  const rows = tableCountInput(table.rows.length);
+  const columns = tableCountInput(table.columns.length);
+  const apply = async (event) => {
+    event.preventDefault();
+    const rowCount = rows.valueAsNumber;
+    const columnCount = columns.valueAsNumber;
+    if (rowCount === table.rows.length && columnCount === table.columns.length) return;
+    const discardsContent = table.cells.some((cells, row) => cells.some((cell, column) =>
+      (row >= rowCount || column >= columnCount) && cell.html?.trim()));
+    if (discardsContent) {
+      const confirmed = await confirmBox(t('table.layout'), t('table.shrinkConfirm'), t('table.applySize'), true);
+      if (!confirmed) return;
+    }
+    if (byId(table.id) !== table || table.locked || S.sel.length !== 1 || S.sel[0] !== table.id) return;
+    mutate(() => {
+      resizeTable(table, rowCount, columnCount, () => newCell(uid(), S.lastFont));
+      if (S.tableCell?.tableId === table.id) {
+        S.tableCell = { ...S.tableCell, row: Math.min(S.tableCell.row, rowCount - 1),
+          column: Math.min(S.tableCell.column, columnCount - 1) };
+      }
+    });
+  };
+  rows.disabled = columns.disabled = !!table.locked;
+  return [section(t('table.layout'),
+    h('form', { class: 'table-count-form', onsubmit: apply },
+      row(field(t('table.rowCount'), rows), field(t('table.columnCount'), columns)),
+      !table.locked ? h('div', { class: 'btn-row' }, h('button', { type: 'submit', class: 'btn' }, t('table.applySize'))) : null),
+    !table.locked && cell ? row(axis('rows', 'h', selection.row, 'table.rowHeight'),
+      axis('columns', 'w', selection.column, 'table.columnWidth')) : null,
+    !table.locked && cell ? h('div', { class: 'btn-row wrap' }, action('table.addRow', 'rows', 1), action('table.removeRow', 'rows', -1),
+      action('table.addColumn', 'columns', 1), action('table.removeColumn', 'columns', -1)) : null,
+    !table.locked ? strokeRow(table) : null),
+  section(t('table.cell'),
+    row(field(t('table.row'), sel('tableRow', cell ? selection.row : '', [['', '—'], ...choices(table.rows)], (v) => selectCell('row', v))),
+      field(t('table.column'), sel('tableColumn', cell ? selection.column : '', [['', '—'], ...choices(table.columns)], (v) => selectCell('column', v))))),
+  ...(cell ? variableContent(cell, table.locked) : []),
+  !table.locked && cell ? section(null, field(t('table.alignment'), sel('cellAlign', cell.align,
+    [['left', t('fmt.alignLeft')], ['center', t('fmt.alignCenter')], ['right', t('fmt.alignRight')]],
+    (value) => mutate(() => { cell.align = value; })))) : null];
 }
 
 export function buildProps() {
@@ -1201,6 +1296,7 @@ export function buildProps() {
     const e = els[0];
     parts.push(h('div', { class: 'ptitle' }, t('type.' + e.type), e.locked ? h('span', { class: 'badge' }, t('props.locked')) : null));
     if (['text', 'barcode', 'qr'].includes(e.type)) parts.push(...variableContent(e));
+    if (e.type === 'table') parts.push(...tableProps(e));
     parts.push(typeProps(e), geometry(e), arrange(els));
   } else {
     parts.push(h('div', { class: 'ptitle' }, t('props.selectedCount', { n: els.length })), arrange(els));

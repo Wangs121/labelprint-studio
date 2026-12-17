@@ -16,6 +16,15 @@ STOPPING THE APP
   running (for example before moving or deleting this folder), run "Stop LabelPrint Studio.bat".
   It also stops copies in other folders and older versions.
 
+DLABEL FILES AND EDITABLE TABLES
+  Use Import (Ctrl+O) or drag a .ddl file onto the canvas. The app opens supported text,
+  rectangles and tables as editable objects and saves an editable copy in the label library.
+  The import report lists objects, styles and data rules that need attention before printing.
+  To open .ddl files from Explorer, run "Register DLabel File Association.bat" and set
+  LabelPrint Studio as the Windows default app for .ddl files.
+  To create your own grid, choose Table on the left and click or drag on the label.
+  Select a cell to edit text, bindings and layout in the right panel.
+
 UPDATING FROM AN EARLIER VERSION
   Close the app, unpack the new zip and copy the folders app, web, python, the file run.py and the
   .bat files over the old folder. The data folder is not touched, so all labels, settings and history stay.

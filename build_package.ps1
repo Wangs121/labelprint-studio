@@ -1,5 +1,7 @@
 # Builds the portable Windows package with the official Python embeddable distribution:
 #   dist\LabelPrintStudio\  and  dist\LabelPrintStudio-v<version>-win64.zip
+param([switch]$StageOnly)
+
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PyVer = "3.12.10"
@@ -15,7 +17,16 @@ if (-not (Test-Path $PyZip)) {
   Invoke-WebRequest "https://www.python.org/ftp/python/$PyVer/python-$PyVer-embed-amd64.zip" -OutFile $PyZip -UseBasicParsing
 }
 
-if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
+if (Test-Path -LiteralPath $Stage) {
+  $resolvedStage = (Resolve-Path -LiteralPath $Stage).ProviderPath
+  $expectedStage = Join-Path (Resolve-Path -LiteralPath $Root).ProviderPath "dist\LabelPrintStudio"
+  if ($resolvedStage -ne $expectedStage -or
+      (Get-Item -LiteralPath $Stage).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+      (Get-Item -LiteralPath $Dist).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+    throw "Unexpected staging directory: $resolvedStage"
+  }
+  Remove-Item -LiteralPath $resolvedStage -Recurse -Force
+}
 New-Item -ItemType Directory -Force $Stage | Out-Null
 Expand-Archive $PyZip -DestinationPath (Join-Path $Stage "python")
 
@@ -28,6 +39,8 @@ foreach ($f in @("run.py", "LICENSE", "THIRD_PARTY_NOTICES.md")) {
 }
 Get-ChildItem (Join-Path $Root "packaging") -File | Where-Object { $_.Name -ne "make_icon.py" } |
   ForEach-Object { Copy-Item $_.FullName $Stage }
+
+if ($StageOnly) { return }
 
 $Zip = Join-Path $Dist "$Name-v$Version-win64.zip"
 if (Test-Path $Zip) { Remove-Item $Zip -Force }

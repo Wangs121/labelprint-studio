@@ -240,10 +240,10 @@ async function move(path, dest) {
 
 // ---------------------------------------------------------------- import
 export async function importFiles(directory = false) {
-  const files = (await pickFiles({ accept: '.docx,.pptx', multiple: true, directory }))
-    .filter((f) => /\.(docx|pptx)$/i.test(f.name) && !f.name.startsWith('~$'));
+  const files = (await pickFiles({ accept: '.docx,.pptx,.ddl', multiple: true, directory }))
+    .filter((f) => /\.(docx|pptx|ddl)$/i.test(f.name) && !f.name.startsWith('~$'));
   if (!files.length) {
-    if (directory) toast(t('lib.noOfficeFiles'), 'warn');
+    if (directory) toast(t('lib.noLabelFiles'), 'warn');
     return;
   }
   await importList(files.map((f) => ({ file: f, rel: directory ? (f.webkitRelativePath || f.name) : f.name })));
@@ -259,9 +259,16 @@ async function importList(items) {
     const { file, rel } = items[i];
     prog.textContent = t('lib.importing', { i: i + 1, n: items.length, name: file.name });
     try {
-      const res = await api('/api/import', { filename: file.name, data: await fileToBase64(file) });
       const sub = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
       const folder = [base, sub].filter(Boolean).join('/');
+      if (/\.ddl$/i.test(file.name)) {
+        const saved = await api('/api/dlabel/open', { filename: file.name, folder, data: await fileToBase64(file) });
+        lastPath = saved.path;
+        for (let part = parentOf(lastPath); part; part = parentOf(part)) open.add(part);
+        ok++;
+        continue;
+      }
+      const res = await api('/api/import', { filename: file.name, data: await fileToBase64(file) });
       for (const label of res.labels) {
         for (const f of label.meta?.fonts || []) if (S.fontSet.size && !S.fontSet.has(f)) missing.add(f);
         const thumb = await thumbnail(label);
@@ -283,7 +290,7 @@ async function importList(items) {
   if (ok) toast(t('lib.imported', { n: ok }), 'ok');
   if (failed.length) toast(t('lib.importFailed') + ' ' + failed.slice(0, 3).join(' | ') + (failed.length > 3 ? ' …' : ''), 'error', 8000);
   if (missing.size) toast(t('lib.missingFonts', { list: [...missing].join(t('common.listSep')) }), 'warn', 9000);
-  if (items.length === 1 && lastPath) app.openFile(lastPath);
+  if (items.length === 1 && lastPath) await app.openFile(lastPath);
 }
 
 // ---------------------------------------------------------------- setup
@@ -334,13 +341,23 @@ export function initLibrary(appApi) {
       await move(p, dest);
       return;
     }
-    const files = [...(e.dataTransfer.files || [])].filter((f) => /\.(docx|pptx)$/i.test(f.name));
+    const files = [...(e.dataTransfer.files || [])].filter((f) => /\.(docx|pptx|ddl)$/i.test(f.name));
     if (files.length) {
       S.folder = dest;
       await importList(files.map((f) => ({ file: f, rel: f.name })));
     }
   });
   pane.addEventListener('dragend', () => { dragPath = null; });
+  const workspace = document.getElementById('workspace');
+  workspace.addEventListener('dragover', (event) => {
+    if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+  });
+  workspace.addEventListener('drop', (event) => {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    const files = [...event.dataTransfer.files].filter((file) => /\.(docx|pptx|ddl)$/i.test(file.name));
+    if (files.length) importList(files.map((file) => ({ file, rel: file.name })));
+  });
   on('doc', () => { rememberOpenLabel(); draw(); });
   on('printed', () => refresh());
   return refresh();

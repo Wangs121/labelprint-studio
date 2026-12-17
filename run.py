@@ -2,10 +2,13 @@
 
     python run.py              start the server and open the app window; closing the window stops the server
     python run.py --server     server only (development)
+    python run.py --open FILE  open an editable copy of a DLabel .ddl file
+    python run.py --register-ddl  register the Windows .ddl open handler
     python run.py --stop       stop every running part of the app (any installation), e.g. before deleting its folder
     python run.py --port 8804 --data D:\\labels    custom port and data folder
 """
 import json
+import base64
 import os
 import shutil
 import subprocess
@@ -13,15 +16,18 @@ import sys
 import threading
 import time
 import urllib.request
+import urllib.error
 import webbrowser
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 ROOT = Path(__file__).resolve().parent
+START_DIR = Path.cwd()
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
-from app import meta, procs  # noqa: E402
+from app import dlabel, meta, procs  # noqa: E402
 from app.server import serve  # noqa: E402
 
 
@@ -122,11 +128,90 @@ def same_app(h: dict) -> bool:
             and os.path.normcase(h.get("root") or "") == os.path.normcase(str(ROOT)))
 
 
+def ddl_argument(args):
+    if "--open" in args:
+        index = args.index("--open") + 1
+        return args[index] if index < len(args) else ""
+    return args[0] if len(args) == 1 and args[0].lower().endswith(".ddl") else None
+
+
+def ddl_url(url, path):
+    path = Path(path)
+    if path.suffix.lower() != ".ddl" or path.stat().st_size > dlabel.MAX_BYTES:
+        raise ValueError("请选择可读取的 DLabel .ddl 文件。")
+    payload = {"filename": path.name, "data": base64.b64encode(path.read_bytes()).decode("ascii"), "launch": True}
+    req = urllib.request.Request(url + "api/dlabel/open", data=json.dumps(payload).encode(),
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as response:
+        return url + "?open=ddl#" + urlencode({"ddl": json.load(response)["token"]})
+
+
+def report_error(message):
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, str(message), meta.APP_NAME, 0x10)
+    else:
+        print(message, file=sys.stderr)
+
+
+def register_ddl():
+    import winreg
+    import ctypes
+
+    exe = Path(sys.executable)
+    windowed = exe.with_name("pythonw.exe")
+    exe = windowed if windowed.exists() else exe
+    command = f'"{exe}" "{ROOT / "run.py"}" --open "%1"'
+    progid = "LabelPrintStudio.DLabel"
+    capabilities = r"Software\LabelPrintStudio\Capabilities"
+
+    def register(key, name, value, value_type=winreg.REG_SZ):
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_SET_VALUE) as handle:
+            winreg.SetValueEx(handle, name, 0, value_type, value)
+
+    classes = "Software\\Classes\\" + progid
+    register(classes, "", "DLabel label")
+    register(classes, "FriendlyTypeName", "DLabel label")
+    register(classes + r"\Application", "ApplicationName", meta.APP_NAME)
+    register(classes + r"\DefaultIcon", "", f'"{ROOT / "app" / "icon.ico"}",0')
+    register(classes + r"\shell\open\command", "", command)
+    register(r"Software\Classes\.ddl\OpenWithProgids", progid, b"", winreg.REG_NONE)
+    register(capabilities, "ApplicationName", meta.APP_NAME)
+    register(capabilities, "ApplicationDescription", "Open, edit and print DLabel files.")
+    register(capabilities + r"\FileAssociations", ".ddl", progid)
+    register(r"Software\RegisteredApplications", meta.APP_NAME, capabilities)
+    ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
+
+
 def main():
+    if "--register-ddl" in sys.argv:
+        if sys.platform == "win32":
+            register_ddl()
+            os.startfile("ms-settings:defaultapps?registeredAppUser=" + quote(meta.APP_NAME))
+        return
     if "--stop" in sys.argv:
         stop_all()
         return
     server_only = "--server" in sys.argv
+    dlabel_file = ddl_argument(sys.argv[1:])
+    if dlabel_file is not None:
+        if not dlabel_file:
+            report_error("请选择一个 DLabel .ddl 文件。")
+            return
+        dlabel_file = START_DIR / dlabel_file
+
+    def open_document(url):
+        try:
+            return open_window(ddl_url(url, dlabel_file) if dlabel_file is not None else url)
+        except (OSError, ValueError, KeyError) as exc:
+            message = str(exc)
+            if isinstance(exc, urllib.error.HTTPError):
+                try:
+                    message = json.load(exc).get("error") or message
+                except ValueError:
+                    pass
+            report_error(message)
+            return None
     port = int(_arg("--port", "8803"))
     # Reuse a running copy of this app; replace one of another folder or version (such as an older copy still
     # running); skip ports taken by anything else
@@ -134,9 +219,9 @@ def main():
         h = health(port)
         if h is None:
             break
-        if same_app(h):
+        if same_app(h) and (dlabel_file is None or h.get("dlabel")):
             if not server_only:
-                open_window(f"http://127.0.0.1:{port}/")
+                open_document(f"http://127.0.0.1:{port}/")
             return
         if replace_other(port):
             break
@@ -158,7 +243,7 @@ def main():
             if health(port):
                 break
             time.sleep(0.1)
-        proc = open_window(url)
+        proc = open_document(url)
         if proc is None:
             return
         started = time.time()

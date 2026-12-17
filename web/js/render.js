@@ -2,6 +2,7 @@
 import { PXMM, PTMM, SVGNS, cssFont, substitute, substituteHtml, bytesToBase64, emptyByVars, previewValues } from './util.js';
 import { t } from './i18n.js';
 import { isEdited, isMono, cached, request, processFor } from './imagefx.js';
+import { trackSizes } from './table.js';
 
 const px = (mm) => `${(mm * PXMM).toFixed(3)}px`;
 
@@ -183,7 +184,7 @@ function renderText(e, wrap, ctx) {
   tx.dir = e.dir || 'auto';
   tx.style.cssText = `font-family:${cssFont(e.font)};font-size:${e.size || 12}pt;color:${e.color || '#000'};`
     + `font-weight:${e.bold ? 700 : 400};font-style:${e.italic ? 'italic' : 'normal'};`
-    + `text-decoration:${e.underline ? 'underline' : 'none'};text-align:${e.align || 'right'};`
+    + `text-decoration:${[e.underline && 'underline', e.strike && 'line-through'].filter(Boolean).join(' ') || 'none'};text-align:${e.align || 'right'};`
     + `line-height:${e.lineHeight ? e.lineHeight : 'normal'};letter-spacing:${e.letterSpacing || 0}pt;`
     + `white-space:${e.wrap === false ? 'pre' : 'pre-wrap'};overflow-wrap:break-word;tab-size:4;outline:none;`
     + 'min-width:1px;min-height:1em';
@@ -300,6 +301,39 @@ function renderPath(e, wrap) {
 /**
  * Build one element. ctx: {mode, values, dpmm, errors, fits, imageSrc, raw}
  */
+function renderTable(e, wrap, ctx) {
+  const widths = trackSizes(e.columns, e.w);
+  const heights = trackSizes(e.rows, e.h);
+  let y = 0;
+  for (const [row, height] of heights.entries()) {
+    let x = 0;
+    for (const [column, width] of widths.entries()) {
+      const cell = e.cells[row][column];
+      const box = document.createElement('div');
+      box.dataset.tableRow = row;
+      box.dataset.tableColumn = column;
+      box.style.cssText = 'position:absolute;overflow:hidden;left:' + px(x) + ';top:' + px(y)
+        + ';width:' + px(width) + ';height:' + px(height);
+      if (!(cell.hideEmpty && ctx.values && emptyByVars(cell, ctx.values))) {
+        renderText({ ...cell, w: width, h: height, stroke: null }, box, ctx);
+      }
+      wrap.append(box);
+      x += width;
+    }
+    y += height;
+  }
+  if (!e.stroke || e.strokeW <= 0) return;
+  const grid = svgEl('svg', { width: px(e.w), height: px(e.h), viewBox: '0 0 ' + e.w + ' ' + e.h,
+    style: 'position:absolute;inset:0;overflow:visible;pointer-events:none' });
+  const lines = ['M0,0H' + e.w + 'V' + e.h + 'H0Z'];
+  let x = 0;
+  y = 0;
+  for (const width of widths.slice(0, -1)) { x += width; lines.push('M' + x + ',0V' + e.h); }
+  for (const height of heights.slice(0, -1)) { y += height; lines.push('M0,' + y + 'H' + e.w); }
+  grid.append(svgEl('path', { d: lines.join(' '), fill: 'none', stroke: e.stroke, 'stroke-width': e.strokeW }));
+  wrap.append(grid);
+}
+
 export function renderElement(e, ctx) {
   const wrap = document.createElement('div');
   wrap.dataset.id = e.id;
@@ -313,6 +347,7 @@ export function renderElement(e, ctx) {
   const val = ctx.values ? substitute(e.value || '', ctx.values) : (e.value || '');
   switch (e.type) {
     case 'text': renderText(e, wrap, ctx); break;
+    case 'table': renderTable(e, wrap, ctx); break;
     case 'shape': renderShape(e, wrap); break;
     case 'image': renderImage(e, wrap, ctx); break;
     case 'line': renderLine(e, wrap); break;

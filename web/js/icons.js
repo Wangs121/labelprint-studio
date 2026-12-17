@@ -43,6 +43,7 @@ export const ICONS = {
   fit: S('<path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4"/>'),
   eye: S('<path d="M2 10s3-5.5 8-5.5S18 10 18 10s-3 5.5-8 5.5S2 10 2 10z"/><circle cx="10" cy="10" r="2.3"/>'),
   grid: S('<path d="M3 3h14v14H3zM3 7.7h14M3 12.3h14M7.7 3v14M12.3 3v14"/>'),
+  table: S('<rect x="2.5" y="4" width="15" height="12" rx="1"/><path d="M2.5 8h15M2.5 12h15M9 4v12"/>'),
   plus: S('<path d="M10 4v12M4 10h12"/>'),
   dup: S('<rect x="3" y="3" width="10" height="10" rx="1"/><path d="M7 17h9a1 1 0 001-1V7M10 6v4M8 8h4"/>'),
   aLeft: S('<path d="M3 3v14M6 6h10v3H6zM6 11h6v3H6z"/>'),

@@ -25,7 +25,7 @@ let saveTimer = null;
 let saving = false;
 
 // [tool, shortcut key]
-const TOOLS = [['select', 'v'], ['text', 't'], ['rect', 'r'], ['ellipse', 'e'], ['line', 'l'], ['pen', 'p'], ['image', 'i'], ['barcode', 'b'], ['qr', 'q']];
+const TOOLS = [['select', 'v'], ['text', 't'], ['table', 'g'], ['rect', 'r'], ['ellipse', 'e'], ['line', 'l'], ['pen', 'p'], ['image', 'i'], ['barcode', 'b'], ['qr', 'q']];
 const PRESETS = [[100, 50], [100, 25], [100, 75], [100, 100], [100, 150], [55, 50], [50, 25], [50, 30], [40, 30], [60, 40]];
 const SPLASH_MIN_MS = 3000;
 // This window, for the server: it stops when the last app window is closed
@@ -59,6 +59,13 @@ async function openFile(path, force = false) {
     const used = new Set(doc.elements.filter((e) => e.type === 'text').map((e) => e.font));
     for (const f of used) if (f && S.fontSet.size && !S.fontSet.has(f) && !missing.includes(f)) missing.push(f);
     if (missing.length) toast(t('lib.missingFonts', { list: missing.join(t('common.listSep')) }), 'warn', 7000);
+    if (doc.meta?.source === 'dlabel' && doc.meta.warnings?.length) {
+      await dialog({ title: t('ddl.importReport'), body: h('div', {}, h('p', {}, t('ddl.reviewBeforePrint')),
+        h('ul', {}, ...doc.meta.warnings.map((issue) => {
+          const detail = t('ddl.issue.' + issue.code);
+          return h('li', {}, issue.index == null ? detail : t('ddl.object', { index: issue.index, kind: issue.kind, detail }));
+        }))), buttons: [{ label: t('common.close'), value: null }] });
+    }
   } catch (e) {
     toast(e.message, 'error');
   }
@@ -280,7 +287,7 @@ function buildChrome() {
     b.onmousedown = (e) => e.preventDefault();
   };
   tb('btn-new', 'newDoc', t('tb.newTip'), newLabel, t('tb.new'));
-  tb('btn-import', 'importFile', t('tb.importTip'), () => importFiles(false), t('tb.import'));
+  tb('btn-import', 'importFile', t('lib.openLabelFile'), () => importFiles(false), t('tb.import'));
   tb('btn-save', 'save', t('tb.saveTip'), () => save(false), t('common.save'));
   tb('btn-saveas', 'saveAs', t('save.asTitle'), saveAs);
   tb('btn-undo', 'undo', t('tb.undo'), () => doUndo());
@@ -358,6 +365,7 @@ function onKey(e) {
   const k = e.key.toLowerCase();
   if (document.querySelector('.dlg-back')) return;
   if (ctrl && (k === 's' || e.code === 'KeyS')) { e.preventDefault(); save(false); return; }
+  if (ctrl && (k === 'o' || e.code === 'KeyO')) { e.preventDefault(); importFiles(false); return; }
   if (ctrl && (k === 'p' || e.code === 'KeyP')) { e.preventDefault(); openPrint(); return; }
   if (S.editingId) {
     if (ctrl && ['KeyB', 'KeyI', 'KeyU'].includes(e.code)) {
@@ -529,7 +537,17 @@ async function boot() {
   // After a language switch, reopen the label that was open
   let reopen = null;
   try { reopen = localStorage.getItem('ls.reopen'); localStorage.removeItem('ls.reopen'); } catch (e) { /* storage unavailable */ }
-  if (reopen) openFile(reopen);
+  const launch = new URLSearchParams(location.hash.slice(1)).get('ddl');
+  if (launch) {
+    const url = new URL(location.href);
+    url.searchParams.delete('open');
+    url.hash = '';
+    history.replaceState(null, '', url);
+    try {
+      const result = await api('/api/dlabel/launch', { token: launch });
+      openFile(result.path);
+    } catch (error) { toast(error.message, 'error', 8000); }
+  } else if (reopen) openFile(reopen);
   await libraryReady;
   hideSplash();
 }

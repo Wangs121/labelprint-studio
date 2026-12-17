@@ -368,11 +368,16 @@ function unescapeHtml(s) {
 }
 
 export function elementVariableNames(e) {
+  if (e.type === 'table') return e.cells.flatMap((row) => row.flatMap(elementVariableNames));
   const parts = e.type === 'text' ? (e.html || '').split(/<[^>]*>/g) : [e.value || ''];
   return parts.flatMap((part) => [...part.matchAll(VAR_RE)].map((m) => e.type === 'text' ? unescapeHtml(m[1].trim()) : m[1].trim()));
 }
 
 export function changeElementReference(e, oldName, newName, occurrence = null) {
+  if (e.type === 'table') {
+    for (const cell of e.cells.flat()) changeElementReference(cell, oldName, newName);
+    return;
+  }
   const replacement = newName ? '{' + newName + '}' : '';
   let seen = 0;
   const replace = (token, name, asHtml) => {

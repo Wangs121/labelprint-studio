@@ -4,6 +4,9 @@ Covers start-up, a new label, a counter variable, printing to a fake network pri
 and switching the interface language (including right-to-left).
 """
 import re
+import json
+import os
+import subprocess
 import socket
 import sys
 import tempfile
@@ -11,6 +14,7 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
+from xml.etree.ElementTree import Element, SubElement, tostring
 
 import pytest
 
@@ -102,7 +106,7 @@ def test_data_sources_refresh_and_preview(page, app_url):
     dlg = page.locator(".dlg").last
     dlg.locator("input.inp").first.fill("Data source labels")
     dlg.locator(".btn-primary").click()
-    page.wait_for_function("async () => (await import('/js/state.js')).S.doc?.name === 'Data source labels'")
+    page.locator("#doc-title", has_text="Data source labels").wait_for()
     page.evaluate("""async () => {
         const { S, changed, select } = await import('/js/state.js');
         const { defaultsFor } = await import('/js/editor.js');
@@ -751,3 +755,182 @@ def test_home_grid_keeps_recent_labels_first_after_restart(page, app_url):
         assert path_order() == [""]
     finally:
         home.close()
+
+
+def test_create_and_resize_table_by_counts(page, app_url):
+    page.goto(app_url)
+    page.wait_for_selector('#splash', state='detached')
+    page.click('#btn-new')
+    new_label = page.locator('.dlg').last
+    new_label.locator('input.inp').first.fill('Table dimensions')
+    new_label.locator('.btn-primary').click()
+    page.locator('#doc-title', has_text='Table dimensions').wait_for()
+
+    paper = page.locator('.paper-holder')
+    table = paper.locator('[data-type="table"]')
+    tool = page.locator('#tools [data-tool="table"]')
+    tool.click()
+    paper.click()
+    new_table = page.get_by_role('dialog', name='New table')
+    new_table.get_by_role('button', name='Cancel').click()
+    sync_api.expect(table).to_have_count(0)
+
+    tool.click()
+    paper.click()
+    new_table.get_by_label('Number of rows').fill('51')
+    new_table.get_by_role('button', name='OK').click()
+    sync_api.expect(new_table).to_be_visible()
+    new_table.get_by_label('Number of rows').fill('4')
+    new_table.get_by_label('Number of columns').fill('3')
+    new_table.get_by_role('button', name='OK').click()
+    cells = table.locator('[data-table-row]')
+    sync_api.expect(cells).to_have_count(12)
+    size = table.bounding_box()
+
+    props = page.locator('#props')
+    rows = props.get_by_label('Number of rows')
+    columns = props.get_by_label('Number of columns')
+    content = props.get_by_role('textbox', name='Text content')
+    sync_api.expect(rows).to_have_value('4')
+    sync_api.expect(columns).to_have_value('3')
+    content.fill('Keep me')
+    table.locator('[data-table-row="3"][data-table-column="2"]').click()
+    content.fill('At the end')
+
+    rows.fill('2')
+    columns.fill('2')
+    apply_counts = props.get_by_role('button', name='Apply row and column counts')
+    apply_counts.click()
+    confirm = page.get_by_role('dialog', name='Table layout')
+    confirm.get_by_role('button', name='Cancel').click()
+    sync_api.expect(cells).to_have_count(12)
+    apply_counts.click()
+    confirm.get_by_role('button', name='Apply row and column counts').click()
+    sync_api.expect(cells).to_have_count(4)
+    sync_api.expect(cells.first).to_have_text('Keep me')
+    assert table.bounding_box() == size
+    page.click('#btn-undo')
+    sync_api.expect(cells).to_have_count(12)
+    sync_api.expect(cells.last).to_have_text('At the end')
+
+    rows.fill('6')
+    columns.fill('5')
+    columns.press('Enter')
+    sync_api.expect(cells).to_have_count(30)
+    sync_api.expect(cells.first).to_have_text('Keep me')
+    sync_api.expect(cells.last).to_have_text('')
+    with page.expect_response(lambda res: res.url.endswith('/api/library/save')) as response:
+        page.click('#btn-save')
+    assert response.value.ok
+    page.reload()
+    page.locator('#welcome-grid .welcome-tile').filter(has_text='Table dimensions').click()
+    page.locator('#doc-title', has_text='Table dimensions').wait_for()
+    sync_api.expect(cells).to_have_count(30)
+    sync_api.expect(cells.first).to_have_text('Keep me')
+
+
+def test_dlabel_open_edit_bind_save_and_test_print(page, app_url, tmp_path):
+    samples = os.environ.get('DLABEL_SAMPLES')
+    if samples:
+        text_sample = Path(samples) / '存单.ddl'
+        table_sample = Path(samples) / '托肯.ddl'
+    else:
+        root = Element('DLabel', version='3.2.8')
+        paper = SubElement(root, 'paper', w='70', h='50')
+        objects = SubElement(paper, 'labelobjects')
+        text = SubElement(objects, 'drawobj', itemtype='5', l='2', t='1', w='64', h='49', alignment='1', fontsize='36')
+        SubElement(SubElement(text, 'textlist'), 'text', value='First\u3000\u3000Second\u3000\u3000Third')
+        SubElement(objects, 'drawobj', itemtype='2', l='1', t='1', w='68', h='48', linewidth='0.5')
+        text_sample = tmp_path / 'Record.ddl'
+        text_sample.write_bytes(tostring(root, encoding='utf-8'))
+        objects.clear()
+        row = {'datas': [{'fontSize': 9, 'itemScaleWidth': width, 'itemScaleHeight': 7, 'alignment': 1,
+                          'textList': [{'text': value}]} for width, value in [(18, 'Code'), (46, 'Original')]]}
+        SubElement(objects, 'drawobj', itemtype='12', l='3', t='3', w='64', h='42', row='6', column='2',
+                   tablelinewidth='0.2', formDataJson=json.dumps([row] * 6))
+        table_sample = tmp_path / 'Grid.ddl'
+
+        table_sample.write_bytes(tostring(root, encoding='utf-8'))
+
+    page.goto(app_url)
+    page.wait_for_selector('#splash', state='detached')
+    with page.expect_file_chooser() as chooser:
+        page.keyboard.press('Control+o')
+    chooser.value.set_files(text_sample)
+    page.locator('#doc-title', has_text=text_sample.stem).wait_for()
+    assert page.locator('.paper-holder [data-type="shape"]').count() == 1
+    assert len(page.locator('.paper-holder .tx').inner_text().splitlines()) == 3
+
+    # Use the command-line launcher's request and single-use handoff to the app window.
+    launched = subprocess.run([sys.executable, '-c',
+                               'from run import ddl_url; import sys; print(ddl_url(sys.argv[1], sys.argv[2]))',
+                               app_url, str(table_sample)], cwd=ROOT, capture_output=True, text=True, check=True)
+    page.goto(launched.stdout.strip())
+    page.locator('#doc-title', has_text=table_sample.stem).wait_for()
+    page.wait_for_selector('#splash', state='detached')
+    page.evaluate('() => { window.showOpenFilePicker = undefined; }')
+    table = page.locator('.paper-holder [data-type="table"]')
+    assert table.locator('[data-table-row]').count() == 12
+    left = table.locator('[data-table-row="0"][data-table-column="0"]')
+    right = table.locator('[data-table-row="0"][data-table-column="1"]')
+    assert left.bounding_box()['width'] < right.bounding_box()['width']
+    right.click()
+    sidebar = page.locator('#props')
+    sidebar.get_by_role('textbox', name='Text content').fill('Edited')
+    assert right.inner_text() == 'Edited'
+    sidebar.get_by_label('Alignment').select_option('right')
+    sidebar.get_by_label('Column width').fill('40')
+    sidebar.get_by_label('Column width').press('Enter')
+    sidebar.get_by_role('button', name='Add row').click()
+    assert table.locator('[data-table-row]').count() == 14
+    sidebar.get_by_role('button', name='Delete row').click()
+    sidebar.get_by_role('button', name='Add column').click()
+    assert table.locator('[data-table-row]').count() == 18
+    sidebar.get_by_role('button', name='Delete column').click()
+    assert table.locator('[data-table-row]').count() == 12
+
+    page.locator('.var-btn').click()
+    page.locator('.menu').get_by_role('button', name='Manage variables').click()
+    manager = page.get_by_role('dialog', name='Manage variables')
+    manager.get_by_role('tab', name='Data sources').click()
+    with page.expect_file_chooser() as chooser:
+        manager.get_by_role('button', name='Add Excel / CSV').click()
+    chooser.value.set_files({'name': 'Items.csv', 'mimeType': 'text/csv', 'buffer': b'Item\nAX1\nBY2\n'})
+    manager.get_by_role('table').get_by_text('BY2').wait_for()
+    manager.locator('.dlg-foot button').click()
+    right.click()
+    sidebar.get_by_role('textbox', name='Text content').fill('')
+    sidebar.get_by_label('Insert variable or column').select_option(label='Items.csv')
+    sidebar.get_by_label('Data column').select_option('Item')
+    page.click('#btn-preview')
+    assert right.inner_text().strip() == 'AX1'
+    page.get_by_role('button', name='Next record', exact=True).click()
+    assert right.inner_text().strip() == 'BY2'
+    with page.expect_response(lambda res: res.url.endswith('/api/library/save')) as response:
+        page.click('#btn-save')
+    assert response.value.ok
+    with page.expect_file_chooser() as chooser:
+        page.click('#btn-import')
+    chooser.value.set_files(text_sample)
+    page.locator('#doc-title', has_text=text_sample.stem).wait_for()
+    with page.expect_file_chooser() as chooser:
+        page.click('#btn-import')
+    chooser.value.set_files(table_sample)
+    page.locator('#doc-title', has_text=table_sample.stem).wait_for()
+    assert right.inner_text().strip() == 'AX1'
+
+    port, received = fake_printer()
+    page.click('#btn-print')
+    dialog = page.locator('.dlg').last
+    dialog.locator('select:has(option[value="network"])').select_option('network')
+    dialog.locator('input[placeholder="192.168.1.50"]').fill('127.0.0.1')
+    dialog.get_by_label('Port', exact=True).fill(str(port))
+    dialog.locator('.print-preview canvas').wait_for()
+    with page.expect_request(lambda req: req.url.endswith('/api/print')):
+        dialog.get_by_role('button', name='Test print this page').click()
+    for _ in range(50):
+        if b'PRINT 1,1' in received:
+            break
+        time.sleep(0.05)
+    assert b'PRINT 1,1' in received
+    dialog.locator('.dlg-x').click()

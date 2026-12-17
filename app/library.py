@@ -115,8 +115,10 @@ class Library:
             LOG.error("Could not read %s: %s", p, e)
             d = {}
         fields = {v.get("name"): v.get("value", "") for v in d.get("variables") or [] if v.get("type") == "field"}
+        label_meta = d.get("meta")
+        dlabel_source = label_meta.get("dlabel") if isinstance(label_meta, dict) else None
         m = {"uid": d.get("uid"), "kind": d.get("kind") or "label", "fromTemplate": d.get("fromTemplate"),
-             "fields": fields, "broken": not d}
+             "fields": fields, "broken": not d, "dlabel": dlabel_source}
         with self._lock:
             self._meta[key] = (st.st_mtime_ns, st.st_size, m)
         return m
@@ -131,6 +133,17 @@ class Library:
             if self.meta(p).get("uid") == uid:
                 return self._rel(p)
         return None
+
+    def open_dlabel(self, folder: str, label: dict, preview: bytes | None) -> str:
+        """Reuse an editable copy of the same source within this library folder."""
+        source = label["meta"]["dlabel"]
+        directory = self._abs(folder)
+        with self._lock:
+            for path in directory.glob("*" + EXT):
+                if path.is_file() and self.meta(path).get("dlabel") == source:
+                    return self._rel(path)
+            return self.save("/".join(filter(None, (folder, self.clean_name(label["name"])))), label,
+                             preview, overwrite=False)[0]
 
     # ---------- reading ----------
     def tree(self, stats: dict | None = None) -> dict:
