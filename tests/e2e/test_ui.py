@@ -176,8 +176,7 @@ def test_data_sources_refresh_and_preview(page, app_url):
     dlg.locator("select:has(option[value='network'])").select_option("network", timeout=7000)
     dlg.locator("input[placeholder='192.168.1.50']").fill("127.0.0.1")
     dlg.get_by_label("Port", exact=True).fill(str(port))
-    dlg.get_by_label("Go to record").fill("102")
-    dlg.get_by_label("Go to record").press("Enter")
+    sync_api.expect(dlg.get_by_label("Go to record")).to_have_value("102", timeout=2000)
     dlg.locator(".print-records").get_by_text("102", exact=False).wait_for()
     dlg.locator(".print-preview canvas").wait_for()
     assert dlg.get_by_label("Go to print page").input_value() == "102"
@@ -634,6 +633,7 @@ def test_reprint_preserves_legacy_count_and_requires_replacement_source(page, ap
     assert dialog.get_by_label("From row").input_value() == "1"
     assert dialog.get_by_label("To row").input_value() == "5"
     assert dialog.get_by_label(re.compile("Serial.*: from")).get_attribute("step") == "2"
+    assert dialog.get_by_label(re.compile("Serial.*: from")).input_value() == "10"
     dialog.locator(".dlg-x").click()
 
     page.click("#btn-history")
@@ -910,6 +910,88 @@ def test_create_and_resize_table_by_counts(page, app_url):
     sync_api.expect(cells.first).to_have_text('Keep me')
 
 
+def test_print_shares_variable_values_and_record_numbers(page, app_url):
+    label = {
+        'page': {'w': 70, 'h': 50},
+        'elements': [{'id': 'sample', 'type': 'text', 'x': 1, 'y': 1, 'w': 68, 'h': 15,
+                      'html': '{SN} {Note} {Date} {List} {Code} {Product}'}],
+        'variables': [
+            {'type': 'counter', 'name': 'SN', 'start': 100, 'step': 2},
+            {'type': 'text', 'name': 'Note', 'value': 'Old', 'ask': True},
+            {'type': 'date', 'name': 'Date', 'offset': 1, 'format': 'yyyy-mm-dd'},
+            {'type': 'list', 'name': 'List', 'values': ['One', 'Two', 'Three']},
+            {'type': 'field', 'name': 'Product', 'value': 'Widget'},
+        ],
+        'dataSources': [
+            {'id': 'a', 'filename': 'a.csv', 'columns': ['Key'], 'rows': [['3'], ['2'], ['1']]},
+            {'id': 'b', 'filename': 'b.csv', 'columns': ['Key', 'Code'], 'rows': [['1', 'B1'], ['2', 'B2'], ['3', 'B3']]},
+        ],
+        'dataFields': [{'name': 'Code', 'source': 'b', 'column': 'Code'}],
+        'dataJoins': [{'main': 'a', 'lookup': 'b', 'left': 'Key', 'right': 'Key'}],
+        'primarySource': 'b',
+    }
+    response = page.request.post(app_url + 'api/library/save', data={
+        'path': 'Shared print values', 'label': label, 'overwrite': False,
+    })
+    assert response.ok
+    page.goto(app_url)
+    page.locator('.welcome-tile-file', has_text='Shared print values').click()
+    page.click('#btn-preview')
+    page.get_by_role('button', name='Next record', exact=True).click()
+    text = page.locator('.paper-holder .tx')
+    original = text.inner_text()
+    assert original.startswith('102 Old ') and original.endswith(' Two B2 Widget')
+    default_date = original.split()[2]
+
+    page.click('#btn-print')
+    dialog = page.locator('.dlg').last
+    sync_api.expect(dialog.get_by_label('Go to record')).to_have_value('2', timeout=2000)
+    sync_api.expect(dialog.get_by_label('Primary source')).to_have_value('b')
+    sync_api.expect(dialog.get_by_label('Date', exact=True)).to_have_attribute('placeholder', default_date)
+    dialog.get_by_label('Note', exact=True).fill('New')
+    dialog.get_by_label('Date', exact=True).fill('2030-06-17')
+    dialog.locator('.dlg-x').click()
+    sync_api.expect(text).to_have_text('102 New 2030-06-17 Two B2 Widget')
+
+    port, received = fake_printer()
+    page.click('#btn-print')
+    sync_api.expect(dialog.get_by_label('Note', exact=True)).to_have_value('New')
+    sync_api.expect(dialog.get_by_label('Date', exact=True)).to_have_value('2030-06-17')
+    dialog.locator('select:has(option[value="network"])').select_option('network')
+    dialog.locator('input[placeholder="192.168.1.50"]').fill('127.0.0.1')
+    dialog.get_by_label('Port', exact=True).fill(str(port))
+    dialog.get_by_label('From row').fill('2')
+    dialog.get_by_label('To row').fill('3')
+    with page.expect_request(lambda req: req.url.endswith('/api/print/begin')) as started:
+        dialog.get_by_role('button', name='Print', exact=True).click()
+    job = started.value.post_data_json
+    assert (job['c_from'], job['c_to'], job['rows_from'], job['rows_to']) == (102, 104, 2, 3)
+    values = json.loads(job['values_json'])
+    assert values['texts'] == {'Note': 'New'} and values['dates'] == {'Date': '2030-06-17'}
+    dialog.wait_for(state='detached')
+    assert received.count(b'PRINT 1,1') == 2
+
+    page.click('#btn-print')
+    dialog.get_by_label('Date', exact=True).fill('')
+    dialog.locator('.dlg-x').click()
+    page.click('#btn-history')
+    page.get_by_role('button', name='Print again', exact=True).click()
+    sync_api.expect(dialog.get_by_label('Date', exact=True)).to_have_value('2030-06-17')
+    sync_api.expect(dialog.get_by_label(re.compile('SN.*from'))).to_have_value('102')
+    sync_api.expect(dialog.get_by_label('From row')).to_have_value('2')
+    dialog.get_by_label('Note', exact=True).fill('Reprint only')
+    dialog.locator('.dlg-x').click()
+    sync_api.expect(text).to_have_text(f'102 New {default_date} Two B2 Widget')
+
+    page.click('#btn-print')
+    dialog.get_by_label('Primary source').select_option('a')
+    dialog.locator('.dlg-x').click()
+    sync_api.expect(text).to_have_text(f'100 New {default_date} One B3 Widget')
+    page.click('#btn-print')
+    sync_api.expect(dialog.get_by_label('Primary source')).to_have_value('a')
+    dialog.locator('.dlg-x').click()
+
+
 def test_dlabel_serial_appears_in_data_and_print_preview(page, app_url, tmp_path):
     root = Element('DLabel', version='3.2.8', source='pc')
     paper = SubElement(root, 'paper', w='40', h='10')
@@ -932,18 +1014,47 @@ def test_dlabel_serial_appears_in_data_and_print_preview(page, app_url, tmp_path
     page.click('#btn-preview')
     sync_api.expect(text).to_have_text('001234567890123')
 
+    uid = page.evaluate("async () => (await import('/js/state.js')).S.doc.uid")
+    assert page.request.post(app_url + 'api/history/adjust', data={
+        'uid': uid, 'counter': 'SN', 'value': 1234567890999,
+    }).ok
+    text.click()
+    rules = page.locator('#props .object-rules')
+    rules.get_by_label('Start', exact=True).fill('1234567890125')
+    rules.get_by_label('Start', exact=True).press('Enter')
+    sync_api.expect(text).to_have_text('001234567890125')
+    rules.get_by_label('End', exact=True).fill('1234567890126')
+
     page.click('#btn-print')
     dialog = page.locator('.dlg').last
-    sync_api.expect(dialog.get_by_label(re.compile('SN.*from'))).to_have_value('1234567890123')
+    sync_api.expect(dialog.get_by_label(re.compile('SN.*from'))).to_have_value('1234567890125', timeout=2000)
+    sync_api.expect(dialog.get_by_label('to', exact=True)).to_have_value('1234567890126')
     canvas = dialog.locator('.print-preview canvas')
     canvas.wait_for()
     previous = canvas.evaluate('canvas => canvas.toDataURL()')
-    dialog.get_by_label('to', exact=True).fill('1234567890124')
-    dialog.get_by_label('to', exact=True).press('Tab')
     dialog.get_by_role('button', name='Next record', exact=True).click()
     page.wait_for_function("previous => { const canvas = document.querySelector('.print-preview canvas'); "
                            "return canvas && canvas.toDataURL() !== previous; }", arg=previous)
+    dialog.get_by_role('button', name='Continue from last print').click()
+    sync_api.expect(dialog.get_by_label(re.compile('SN.*from'))).to_have_value('1234567891000')
+    sync_api.expect(dialog.get_by_label('to', exact=True)).to_have_value('1234567891001')
     dialog.locator('.dlg-x').click()
+    sync_api.expect(text).to_have_text('001234567891000')
+    sync_api.expect(rules.get_by_label('End', exact=True)).to_have_value('1234567891001')
+    page.get_by_role('button', name='Next record', exact=True).click()
+    sync_api.expect(text).to_have_text('001234567891001')
+
+    port, received = fake_printer()
+    page.click('#btn-print')
+    dialog.locator('select:has(option[value="network"])').select_option('network')
+    dialog.locator('input[placeholder="192.168.1.50"]').fill('127.0.0.1')
+    dialog.get_by_label('Port', exact=True).fill(str(port))
+    with page.expect_request(lambda req: req.url.endswith('/api/print/begin')) as started:
+        dialog.get_by_role('button', name='Print', exact=True).click()
+    job = started.value.post_data_json
+    assert (job['c_from'], job['c_to'], job['planned']) == (1234567891000, 1234567891001, 2)
+    dialog.wait_for(state='detached')
+    assert received.count(b'PRINT 1,1') == 2
 
 
 def test_dlabel_open_edit_bind_save_and_test_print(page, app_url, tmp_path):

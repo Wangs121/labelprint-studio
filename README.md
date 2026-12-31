@@ -69,6 +69,8 @@ Open existing **Word (.docx)** and **PowerPoint (.pptx)** labels as editable des
 
 Insert variables anywhere: counters with prefix and leading zeros (`PKG-001001`), today's date in Gregorian, Persian or Hijri calendar, text asked at print time, or columns from an **Excel / CSV** file.
 
+Print preview opens at the record shown on the canvas. Text, date values, and the primary data source changed in the regular print dialog are kept in the label. Clear a date value to use the calendar, format, and day offset again.
+
 </td>
 </tr>
 <tr>
@@ -148,7 +150,7 @@ Make a master label with fields such as *Name*, *Size* and *Price*. Create a pro
 
 ### Know what was printed
 
-Every print job is recorded: which label, how many, which numbers and on which printer. The next print continues from the last number, and a jammed printer can be corrected by hand. Export to Excel.
+Every print job records the label, quantity, numbers and printer. The counter range in the label is shared by data preview and printing. Use **Continue from last print** in the print dialog to resume numbering. You can correct the last good number in History and export the history to Excel.
 
 Your work is safe: automatic saving, previous versions of each label, a recycle bin and daily backups.
 

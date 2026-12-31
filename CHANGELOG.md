@@ -3,6 +3,13 @@
 All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [2.4.2] - 2026-12-31
+
+### Fixed
+- Share counter ranges between the editor preview and print dialog. Use the explicit continue action to resume numbering from print history.
+- Open print preview on the record shown in the editor. Keep text values, date overrides, and the primary data source in sync with the label.
+- Preserve serial numbers when printing a subset of spreadsheet rows. Restore recorded text and date values for historical reprints.
+
 ## [2.4.1] - 2026-12-17
 
 ### Fixed
@@ -158,6 +165,7 @@ First public release as **LabelPrint Studio**.
 - Folders, variables (counters, dates, text, lists, Excel/CSV tables).
 - Printing to TSC/TSPL printers directly, through any Windows printer driver, or over the network.
 
+[2.4.2]: https://github.com/Wangs121/labelprint-studio/releases/tag/v2.4.2
 [2.4.1]: https://github.com/Wangs121/labelprint-studio/releases/tag/v2.4.1
 [2.4.0]: https://github.com/Wangs121/labelprint-studio/releases/tag/v2.4.0
 [2.3.0]: https://github.com/a-Arani/labelprint-studio/releases/tag/v2.3.0

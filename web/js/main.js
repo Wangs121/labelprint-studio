@@ -1,6 +1,6 @@
 // App start-up: top bar, tools, shortcuts, opening and saving labels, language and splash
 import { S, on, emit, select, selected, setDoc, doUndo, doRedo, canUndo, canRedo } from './state.js';
-import { h, api, toast, dialog, pickFiles, fileToDataURL, shrinkImage, uid, r2, PXMM, dims, inFolder, recordRowCount } from './util.js';
+import { h, api, toast, dialog, pickFiles, fileToDataURL, shrinkImage, uid, r2, PXMM, dims, inFolder, recordSet } from './util.js';
 import { t, loadLang, detectLang, applyDom, lang } from './i18n.js';
 import { Editor } from './editor.js';
 import { initPanels, applyText, refreshFormat } from './panels.js';
@@ -15,7 +15,7 @@ import { openAbout, langMenu, appMeta } from './about.js';
 import * as logger from './logger.js';
 import { mediaById, mediaList, rollSummary, lastRoll, rememberRoll, fitsRoll } from './media.js';
 import { openPrinterControl } from './printercontrol.js';
-import { migrateSources } from './records.js';
+import { migrateSources, primarySource } from './records.js';
 import { pager } from './pager.js';
 import { showMenu, contextPosition } from './menu.js';
 
@@ -429,9 +429,9 @@ function buildChrome() {
 
 function updateChrome() {
   const has = !!S.doc;
-  const rows = has ? recordRowCount(S.doc) : 0;
+  const rows = has && S.preview ? (primarySource(S.doc)?.rows.length ?? recordSet(S.doc).length) : 0;
   S.previewRow = Math.max(1, Math.min(rows || 1, S.previewRow));
-  dataPager.update(S.previewRow, S.preview ? rows : 0);
+  dataPager.update(S.previewRow, rows > 1 ? rows : 0);
   $('btn-preview').classList.toggle('on', has && S.preview);
   $('btn-preview').setAttribute('aria-pressed', String(has && S.preview));
   document.body.classList.toggle('no-doc', !has);

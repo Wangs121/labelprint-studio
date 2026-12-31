@@ -1,7 +1,7 @@
 // Print dialog: roll, automatic rotation, several labels per row, counter range, preview and sending
 import { S, snapshot, changed, emit } from './state.js';
 import {
-  h, api, toast, dialog, confirmBox, recordSet, recordRowCount, usesVariables, formatDate, formatDateTime, counterValue, r2, clone, dims, ltr,
+  h, api, toast, dialog, confirmBox, recordSet, recordRowCount, usesVariables, variableDate, formatDateTime, counterValue, r2, clone, dims, ltr,
 } from './util.js';
 import * as logger from './logger.js';
 import { rasterize, toMono, monoToCanvas, monoToBase64, bbox } from './render.js';
@@ -285,8 +285,11 @@ const rangesText = (rs) => (rs || []).map(([a, b]) => ltr(a === b ? a : `${a}–
 /** Presets can restore the counter and source row ranges from print history. */
 export async function openPrint(preset = {}) {
   if (!S.doc) return;
+  document.activeElement?.blur();
   const doc = S.doc;
   const path = S.path;
+  const reprint = preset.recordCount != null || preset.from != null || preset.to != null;
+  const editorRecord = !reprint && S.preview ? S.previewRow : 1;
   const label = { ...doc, page: clone(doc.page), elements: clone(doc.elements), variables: clone(doc.variables || []) };
   const page = label.page;
   const list = await loadPrinters();
@@ -315,9 +318,11 @@ export async function openPrint(preset = {}) {
   if (counter && preset.step) counter.step = preset.step;
   const cstep = counter ? Number(counter.step || 1) : 1;
   const lastInfo = counter && hist && hist.counters[counter.name];
-  const firstNum = preset.from ?? (lastInfo && lastInfo.last !== null ? lastInfo.last + cstep : (counter ? counter.start ?? 1 : 1));
+  const firstNum = preset.from ?? counter?.start ?? 1;
+  const lastNum = preset.to ?? counter?.end;
   const from = counter ? inp({ type: 'number', value: firstNum, step: cstep }) : null;
-  const to = counter && !sources.length ? inp({ type: 'number', value: preset.to ?? firstNum, step: cstep }) : null;
+  const to = counter && !sources.length ? inp({ type: 'number', value: lastNum ?? '', placeholder: firstNum, step: cstep }) : null;
+  from?.addEventListener('input', () => { if (to) to.placeholder = from.value; });
   const printedRanges = counter && hist ? hist.ranges[counter.name] || [] : [];
   const firstRow = preset.rowFrom ?? 1;
   const lastRow = preset.recordCount ? firstRow + preset.recordCount - 1 : rowsLen;
@@ -328,13 +333,11 @@ export async function openPrint(preset = {}) {
   const askFields = [];
   for (const v of vars) {
     if (v.type === 'text' && v.ask) {
-      texts[v.name] = inp({ value: v.value || '', dir: 'auto' });
+      texts[v.name] = inp({ value: preset.texts?.[v.name] ?? v.value ?? '', dir: 'auto' });
       askFields.push(h('label', { class: 'field' }, h('span', {}, v.name), texts[v.name]));
     }
     if (v.type === 'date') {
-      const d = new Date();
-      d.setDate(d.getDate() + Number(v.offset || 0));
-      dates[v.name] = inp({ value: formatDate(d, v), dir: 'ltr' });
+      dates[v.name] = inp({ value: preset.dates?.[v.name] ?? v.value ?? '', placeholder: variableDate(v), dir: 'auto' });
       askFields.push(h('label', { class: 'field' }, h('span', {}, v.name), dates[v.name]));
     }
   }
@@ -442,7 +445,7 @@ export async function openPrint(preset = {}) {
   const countInfo = h('div', { class: 'print-count' });
   const setupInfo = h('div', { class: 'print-setup' });
   const previewBox = h('div', { class: 'print-preview' });
-  let previewPage = 1, focusRecord = null;
+  let previewPage = 1, focusRecord = null, initialRecord = editorRecord;
   const pagePager = pager({ prev: 'print.prevPage', next: 'print.nextPage', jump: 'print.goPage' }, (page) => {
     focusRecord = null;
     previewPage = page;
@@ -466,11 +469,12 @@ export async function openPrint(preset = {}) {
     return recordSet(label, {
       sourceId: sourceSelect?.value,
       from: from ? parseFloat(from.value) : undefined,
-      to: to ? parseFloat(to.value) : undefined,
+      to: to ? (to.value === '' && !to.validity.badInput ? from.valueAsNumber : to.valueAsNumber) : undefined,
+      firstPrintedCounter: reprint && preset.from != null,
       rowFrom: rowFrom?.valueAsNumber,
       rowTo: rowTo?.valueAsNumber,
       texts: Object.fromEntries(Object.entries(texts).map(([k, v]) => [k, v.value])),
-      dates: Object.fromEntries(Object.entries(dates).map(([k, v]) => [k, v.value])),
+      dates: Object.fromEntries(Object.entries(dates).map(([k, v]) => [k, v.value || undefined])),
     });
   };
 
@@ -551,6 +555,13 @@ export async function openPrint(preset = {}) {
     errorsBox.replaceChildren();
     const dpmm = cfg.dpi / 25.4;
     adjustWarn.hidden = true;
+    if (initialRecord !== null) {
+      if (recs.length) {
+        focusRecord = Math.max(0, Math.min(recs.length - 1, initialRecord - recs.rowFrom));
+        previewPage = pageForRecord(focusRecord, cfg) + 1;
+      }
+      initialRecord = null;
+    }
     previewPage = Math.max(1, Math.min(previewPage, p.rows));
     pagePager.update(previewPage, p.rows);
     if (!recs.length) {
@@ -619,7 +630,7 @@ export async function openPrint(preset = {}) {
     if (!ready()) return;
     const recs = records();
     if (!validateRecords(recs)) return;
-    const opt = { from: from ? parseFloat(from.value) : undefined };
+    const opt = { from: recs.firstCounter };
     if (counter) opt.to = counterValue(label, opt, recs.length - 1);
     if (counter) {
       const a = Math.min(opt.from, opt.to), b = Math.max(opt.from, opt.to);
@@ -635,7 +646,8 @@ export async function openPrint(preset = {}) {
     const bar = progress.querySelector('.bar'), txt = progress.querySelector('span');
     const p = plan(recs.length, cfg.copies, perPrint(cfg.m), cfg.fill);
     const textVals = Object.fromEntries(Object.entries(texts).map(([k, v]) => [k, v.value]));
-    const dateVals = Object.fromEntries(Object.entries(dates).map(([k, v]) => [k, v.value]));
+    const firstValues = recs.at(0);
+    const dateVals = Object.fromEntries(Object.keys(dates).map((name) => [name, firstValues[name]]));
     let job = null;
     try {
       job = (await api('/api/print/begin', {
@@ -706,6 +718,16 @@ export async function openPrint(preset = {}) {
     if (lastInfo && lastInfo.last !== null) {
       rangeRows.push(h('div', { class: 'print-last' },
         t('print.lastPrint', { n: ltr(lastInfo.last), when: formatDateTime(lastInfo.updated) }),
+        h('button', { type: 'button', class: 'linkish', onclick: () => {
+          const rowOffset = !reprint && rowFrom ? (rowFrom.valueAsNumber || 1) - 1 : 0;
+          const next = lastInfo.last + (1 - rowOffset) * cstep;
+          if (Number.isFinite(to?.valueAsNumber) && Number.isFinite(from.valueAsNumber)) {
+            to.valueAsNumber += next - from.valueAsNumber;
+          }
+          from.valueAsNumber = next;
+          if (to) to.placeholder = from.value;
+          updatePreview();
+        } }, t('print.continueCounter')),
         printedRanges.length ? h('div', { class: 'muted' }, t('print.printedRanges', { ranges: rangesText(printedRanges) })) : null));
     }
   }
@@ -791,14 +813,34 @@ export async function openPrint(preset = {}) {
   });
   clearTimeout(timer);
   previewToken++;
-  // The chosen roll and rotation are kept in the label for next time
+  // Keep the selected print settings in the label, except historical counter overrides.
   const after = { mediaId: mediaSel.value === 'adhoc' ? undefined : mediaSel.value, printRotate: rotate.value, fitMode: fitSel.value, fill: fillSel.value };
   const same = after.mediaId === before.mediaId && after.printRotate === rotValue(before.printRotate)
     && after.fitMode === (before.fitMode || 'fit') && after.fill === (before.fill || 'seq');
-  if (!same && S.doc === doc) {
+  const start = from?.valueAsNumber;
+  const end = to?.value === '' && !to.validity.badInput ? undefined : to?.valueAsNumber;
+  const counterChanged = counter && !reprint && Number.isFinite(start)
+    && (!to || end === undefined || (Number.isFinite(end) && (end - start) / cstep >= 0))
+    && (start !== firstNum || (to && end !== lastNum));
+  const editedValues = reprint ? [] : (doc.variables || []).filter((v) => {
+    const input = v.type === 'date' ? dates[v.name] : v.type === 'text' && v.ask ? texts[v.name] : null;
+    return input && input.value !== String(v.value ?? '');
+  });
+  const sourceChanged = !reprint && sourceSelect?.value && sourceSelect.value !== main?.id;
+  if ((!same || counterChanged || editedValues.length || sourceChanged) && S.doc === doc) {
     snapshot();
     Object.assign(doc.page, after);
-    changed('page');
+    if (counterChanged) {
+      const current = doc.variables.find((v) => v.type === 'counter');
+      current.start = start;
+      if (to) current.end = end;
+    }
+    for (const v of editedValues) v.value = (v.type === 'date' ? dates : texts)[v.name].value;
+    if (sourceChanged) {
+      doc.primarySource = sourceSelect.value;
+      S.previewRow = 1;
+    }
+    changed(counterChanged || editedValues.length || sourceChanged ? 'vars' : 'page');
   }
   return res;
 }

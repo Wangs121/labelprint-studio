@@ -72,7 +72,8 @@ TEMPLATES AND PRODUCTS
 
 PRINT HISTORY AND NUMBERS
   Every print is recorded: which label, how many, which numbers, on which printer.
-  The print dialog starts counters right after the last number printed for that label.
+  Data preview and printing use the label's counter range. To resume numbering, choose
+  "Continue from last print" in the print dialog.
   If the printer jammed or labels were spoiled: "History" > "Correct" and enter the last good number.
 
 WHEN SOMETHING GOES WRONG

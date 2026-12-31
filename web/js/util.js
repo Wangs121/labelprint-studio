@@ -256,6 +256,12 @@ export function formatDate(date, { calendar = 'gregorian', format = 'yyyy/mm/dd'
   return localDigits(out, digits);
 }
 
+export function variableDate(v) {
+  const date = new Date();
+  date.setDate(date.getDate() + Number(v.offset || 0));
+  return formatDate(date, v);
+}
+
 /** "2026-10-26 14:32" (Persian UI: "1405/08/04 14:32") from a server timestamp */
 export function formatDateTime(s, withTime = true) {
   if (!s) return '';
@@ -315,9 +321,7 @@ export function recordSet(label, opt = {}) {
   const fixed = Object.create(null);
   for (const v of vars) {
     if (v.type === 'date') {
-      const d = new Date();
-      d.setDate(d.getDate() + Number(v.offset || 0));
-      fixed[v.name] = opt.dates?.[v.name] ?? formatDate(d, v);
+      fixed[v.name] = opt.dates?.[v.name] ?? (v.value || variableDate(v));
     } else if (v.type === 'text') {
       fixed[v.name] = opt.texts?.[v.name] ?? v.value ?? '';
     } else if (v.type === 'field') {
@@ -334,16 +338,19 @@ export function recordSet(label, opt = {}) {
   if (table || (!main && rowsLen)) {
     count = Math.max(0, rowTo - rowFrom + 1);
   } else if (main) {
-    const to = Number(opt.to ?? from);
+    const to = Number(opt.to ?? main.end ?? from);
     count = Math.max(0, Math.floor((to - from) / step) + 1);
   }
-  if (!Number.isSafeInteger(count) || !Number.isSafeInteger(rowFrom) || (main && !Number.isFinite(from))) count = 0;
+  // Historical jobs store the first printed serial, even when the job starts midway through a source.
+  const counterOffset = opt.firstPrintedCounter ? 0 : rowFrom - 1;
+  const firstCounter = from + counterOffset * step;
+  if (!Number.isSafeInteger(count) || !Number.isSafeInteger(rowFrom) || (main && !Number.isFinite(firstCounter))) count = 0;
   const data = dataRecordReader(label, table, usedVariableNames(label));
   const at = (i, issues) => {
     if (i < 0 || i >= count) return Object.create(null);
     const r = Object.assign(Object.create(null), fixed);
     counters.forEach((c, ci) => {
-      const start = ci === 0 ? from : Number(c.start || 0);
+      const start = ci === 0 ? firstCounter : Number(c.start || 0) + (rowFrom - 1) * Number(c.step || 1);
       r[c.name] = counterText(c, start + i * Number(c.step || 1));
     });
     const row = rowFrom - 1 + i;
@@ -354,7 +361,7 @@ export function recordSet(label, opt = {}) {
     data.read(row, r, issues);
     return r;
   };
-  return { length: count, at, rowFrom, checkData: data.hasFields };
+  return { length: count, at, rowFrom, firstCounter: main ? firstCounter : undefined, checkData: data.hasFields };
 }
 
 export function previewValues(label, row = 1, issues) {

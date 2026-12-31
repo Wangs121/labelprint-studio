@@ -2,7 +2,7 @@
 import { S, on, emit, snapshot, changed, byId, selected } from './state.js';
 import {
   h, r2, cssFont, toast, pickFiles, fileToDataURL, shrinkImage, uid, dims, clone, confirmBox, dialog, esc,
-  VAR_KINDS, varTypeName, newVariable, variableNames, formatDate, previewValues, fieldNames, localDigits, counterText,
+  VAR_KINDS, varTypeName, newVariable, variableNames, formatDate, variableDate, previewValues, fieldNames, localDigits, counterText,
   changeElementReference, elementVariableNames,
 } from './util.js';
 import { ICONS } from './icons.js';
@@ -448,11 +448,12 @@ function field(label, input, extra) {
   return h('label', { class: 'field' + (extra ? ' ' + extra : '') }, h('span', {}, label), input);
 }
 
-function num(key, value, onSet, { step = 0.1, min = null, max = null, suffix = '' } = {}) {
-  const inp = h('input', { class: 'inp num', type: 'number', step, value: value ?? '', 'data-key': key });
+function num(key, value, onSet, { step = 0.1, min = null, max = null, suffix = '', optional = false, placeholder } = {}) {
+  const inp = h('input', { class: 'inp num', type: 'number', step, value: value ?? '', placeholder, 'data-key': key });
   if (min !== null) inp.min = min;
   if (max !== null) inp.max = max;
   inp.addEventListener('change', () => {
+    if (optional && inp.value === '' && !inp.validity.badInput) { onSet(undefined); return; }
     const v = parseFloat(inp.value);
     if (!Number.isNaN(v)) onSet(v);
   });
@@ -908,7 +909,7 @@ function varCard(v, inline = false, onRename = null) {
       const start = Number(v.start ?? 1);
       sample.textContent = [start, start + Number(v.step || 1)].map((n) => counterText(v, n)).join(listSep());
     } else if (v.type === 'date') {
-      sample.textContent = t('var.today', { value: formatDate(new Date(Date.now() + (v.offset || 0) * 864e5), v) });
+      sample.textContent = v.value || t('var.today', { value: variableDate(v) });
     }
   };
   const body = [];
@@ -917,7 +918,12 @@ function varCard(v, inline = false, onRename = null) {
     body.push(field(isTpl ? t('var.sampleValue') : t('var.value'), textInput('value', v.value, set('value'), !!v.multiline)));
     body.push(check(t('var.multiline'), v.multiline, set('multiline'), 'multiline'));
   } else if (v.type === 'counter') {
-    body.push(row(field(t('var.start'), num('start', v.start, set('start'), { step: 1 })), field(t('var.step'), num('step', v.step, set('step'), { step: 1 }))));
+    const end = v === S.doc.variables.find((item) => item.type === 'counter') && !sourcesOf(S.doc).length
+      ? field(t('var.end'), num('end', v.end, set('end'), { step: 1, optional: true, placeholder: v.start ?? 1 })) : null;
+    const start = field(t('var.start'), num('start', v.start, set('start'), { step: 1 }));
+    const step = field(t('var.step'), num('step', v.step, set('step'), { step: 1 }));
+    if (end) body.push(row(start, end), step);
+    else body.push(row(start, step));
     body.push(row(field(t('var.pad'), num('pad', v.pad || 0, set('pad', (x) => Math.max(0, Math.round(x))), { step: 1, min: 0 })), field(t('var.digits'), sel('digits', v.digits || 'en', digitOptions(), set('digits')))));
     body.push(row(field(t('var.prefix'), textInput('prefix', v.prefix, set('prefix'))), field(t('var.suffix'), textInput('suffix', v.suffix, set('suffix')))));
     body.push(sample);
@@ -929,6 +935,9 @@ function varCard(v, inline = false, onRename = null) {
       field(t('var.digits'), sel('digits', v.digits || 'en', digitOptions(), set('digits')))));
     body.push(row(field(t('var.format'), sel('format', v.format, formats, set('format'))),
       field(t('var.offset'), num('offset', v.offset || 0, set('offset', (x) => Math.round(x)), { step: 1 }))));
+    const value = textInput('value', v.value, set('value'));
+    value.placeholder = variableDate(v);
+    body.push(field(t('var.value'), value));
     body.push(sample);
   } else if (v.type === 'text') {
     body.push(field(t('var.value'), textInput('value', v.value, set('value'))));

@@ -26,15 +26,16 @@ const sentOf = (j) => t('hist.sentOf', { sent: j.sent, planned: j.planned });
 
 function reprintJob(j) {
   const to = j.sent_to ?? j.c_to;
-  let sourceId;
-  try { sourceId = JSON.parse(j.values_json || '{}').sourceId; } catch { /* older jobs */ }
+  let values = {};
+  try { values = JSON.parse(j.values_json || '{}') || {}; } catch { /* older jobs */ }
   const step = j.c_step || 1;
   const recordCount = Number.isFinite(to) ? Math.round((to - j.c_from) / step) + 1 : 0;
   if (!Number.isSafeInteger(recordCount) || recordCount < 1) {
     toast(t('print.badRange'), 'error');
     return;
   }
-  openPrint({ from: j.c_from, to, step, sourceId, recordCount, rowFrom: j.rows_from });
+  openPrint({ from: j.c_from, to, step, sourceId: values.sourceId, texts: values.texts, dates: values.dates,
+    recordCount, rowFrom: j.rows_from });
 }
 
 function table(head, rows) {
